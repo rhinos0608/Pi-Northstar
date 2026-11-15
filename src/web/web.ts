@@ -864,6 +864,7 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
     bridge = new ScraplingBridge({
       fetcher: 'stealthy',
       solveCloudflare: true,
+      env: options.env ?? process.env,
       ...(followLinks ? { extractLinks: true } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.env?.PI_SEARCH_SCRAPLING_PROXY ? { proxy: options.env.PI_SEARCH_SCRAPLING_PROXY } : {}),

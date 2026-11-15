@@ -573,7 +573,7 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
     family: 'social',
     publicTool: 'social',
     availability: 'available',
-    description: 'LinkedIn people search, profiles, posts, and feed via OpenCLI Chrome session (verified OpenCLI 1.8.8)',
+    description: 'LinkedIn people search, profiles, posts, and feed via OpenCLI Chrome session (verified OpenCLI 2.0.3)',
     tier: 1,
     domains: ['linkedin.com'],
     actions: acts('search', 'get_profile', 'get_user_posts', 'get_feed'),
@@ -584,7 +584,7 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
       actions: ['search', 'get_profile', 'get_user_posts', 'get_feed'],
       probe: { command: 'opencli', args: ['--help'] },
       auth: { required: true },
-      note: 'Verified OpenCLI 1.8.8 opencli-linkedin operations (people-search, profile-read, posts, timeline) using its own Chrome browser session.',
+      note: 'Verified OpenCLI 2.0.3 opencli-linkedin operations (people-search, profile-read, posts, timeline) using its own Chrome browser session.',
     }],
     provider: {
       provider: 'linkedin',

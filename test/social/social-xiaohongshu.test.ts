@@ -117,7 +117,7 @@ test('every advertised xiaohongshu action has at least one verified backend oper
 });
 
 test('capabilities carry verified versions and commands', () => {
-  assert.equal(OPENCLI_XIAOHONGSHU_CAPABILITY.verifiedVersion, '1.8.8');
+  assert.equal(OPENCLI_XIAOHONGSHU_CAPABILITY.verifiedVersion, '2.0.3');
   assert.equal(OPENCLI_XIAOHONGSHU_CAPABILITY.command, 'opencli');
   assert.equal(XHS_CLI_CAPABILITY.verifiedVersion, '0.1.4');
   assert.equal(XHS_CLI_CAPABILITY.command, 'xhs');
@@ -205,7 +205,7 @@ test('unadvertised actions are rejected before dispatch, at both layers', async 
 
 // ── Closed argv mappings ──
 
-test('opencli argv matches the verified 1.8.8 command shapes and always uses -f json', () => {
+test('opencli argv matches the verified 2.0.3 command shapes and always uses -f json', () => {
   const search = request({ action: 'search', query: '咖啡' });
   const post = request({ action: 'get_post', postId: 'a'.repeat(24) });
   const comments = request({ action: 'get_comments', postId: 'a'.repeat(24) });

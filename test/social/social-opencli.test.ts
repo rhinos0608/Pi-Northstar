@@ -327,7 +327,7 @@ test('empty env values are dropped', () => {
   assert.deepEqual(Object.keys(env), ['PATH']);
 });
 
-// ── Normalization fixtures (columns pinned to OpenCLI 1.8.8) ──
+// ── Normalization fixtures (original OpenCLI 1.8.8 columns; v2.0.3 CLI syntax verified, authenticated output not re-sampled) ──
 
 async function normalizeWith(request: SocialRequest, payload: unknown) {
   let argv: string[] = [];

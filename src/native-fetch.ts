@@ -1556,6 +1556,7 @@ async function agenticBrowseInner(args: Record<string, unknown>, options: Native
     bridge = new ScraplingBridge({
       fetcher: 'stealthy',
       solveCloudflare: true,
+      env: options.env ?? process.env,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.env?.PI_SEARCH_SCRAPLING_PROXY ? { proxy: options.env.PI_SEARCH_SCRAPLING_PROXY } : {}),
       ...(options.lookup ? { lookup: options.lookup } : {}),

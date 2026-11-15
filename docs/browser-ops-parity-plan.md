@@ -3,9 +3,9 @@
 This document defines *how* to build it inside Pi-Northstar's architecture:
 a single `browser` MCP tool (`src/index.ts`) → `browser()` router (`src/browser-tools.ts`) →
 `AgentBrowserAdapter` (`src/agent-browser.ts`) → process runner (`src/agent-browser-process.ts`)
-→ `agent-browser` CLI v0.38.1 subprocess.
+→ `agent-browser` CLI v0.43.0 subprocess.
 
-## Grounding notes (from `agent-browser skills get core --full`, installed v0.38.1)
+## Grounding notes (from `agent-browser skills get core --full`, installed v0.43.0)
 
 These facts came directly from the installed CLI's own docs and materially shape the specs below:
 

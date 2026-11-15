@@ -1,7 +1,7 @@
 // Stage 2 social worker for Xiaohongshu.
 //
 // Command/endpoint mapping is verified against the installed CLIs only:
-// - `opencli` 1.8.8 (`opencli xiaohongshu --help -f yaml`): read commands
+// - `opencli` 2.0.3 (`opencli xiaohongshu --help -f yaml`): read commands
 //   search, note, comments, user, feed, saved, notifications; JSON output
 //   via `-f json` (verified: `-f json` emits a JSON array of row objects).
 // - `xhs-cli` 0.1.4 (`xhs --help`): read commands search, read (--comments),
@@ -128,7 +128,7 @@ export const OPENCLI_XIAOHONGSHU_CAPABILITY: BackendCapability = {
   name: 'opencli-xiaohongshu',
   type: 'external',
   command: 'opencli',
-  verifiedVersion: '1.8.8',
+  verifiedVersion: '2.0.3',
   operations: [
     { action: 'search', upstreamAction: ['search'], auth: ['cookie'], pagination: 'none', required: ['query'], maxLimit: SOCIAL_MAX_LIMIT },
     { action: 'get_post', upstreamAction: ['note'], auth: ['cookie'], pagination: 'none', required: [], maxLimit: SOCIAL_MAX_LIMIT },

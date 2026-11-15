@@ -203,7 +203,7 @@ export function agentBrowserExecutableConfigured(
   return findOnPath('agent-browser', pathEnv, { ...seams, platform: targetPlatform }) !== undefined;
 }
 
-export const EXPECTED_AGENT_BROWSER_VERSION = '0.38.1';
+export const EXPECTED_AGENT_BROWSER_VERSION = '0.43.0';
 
 export async function resolveAgentBrowserExecutable(
   explicitPath?: string,

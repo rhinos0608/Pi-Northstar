@@ -9,7 +9,7 @@ import { AgentBrowserAdapter } from '../../src/browser/agent-browser.js';
 test('adapter status reports exact executable version without browser launch', async () => {
   const adapter = new AgentBrowserAdapter();
   const result = await adapter.status();
-  assert.match(String(result.details && (result.details as Record<string, unknown>).version), /0\.38\.1/);
+  assert.match(String(result.details && (result.details as Record<string, unknown>).version), /0\.43\.0/);
   await adapter.close();
 });
 
@@ -20,7 +20,7 @@ test('screenshot returns Pi image content with mimeType', async () => {
   await mkdir(join(runtimeRoot, 'screenshots'), { recursive: true });
   await writeFile(executablePath, `#!/usr/bin/env node
 const { writeFileSync } = require('node:fs');
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 if (process.argv[2] === 'screenshot') {
   const png = Buffer.alloc(25);
   png.set([0x89, 0x50, 0x4e, 0x47]);
@@ -52,7 +52,7 @@ test('screenshot returns Pi image content with mimeType through the Pi Jiti load
   await mkdir(join(runtimeRoot, 'screenshots'), { recursive: true });
   await writeFile(executablePath, `#!/usr/bin/env node
 const { writeFileSync } = require('node:fs');
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 if (process.argv[2] === 'screenshot') {
   const png = Buffer.alloc(25);
   png.set([0x89, 0x50, 0x4e, 0x47]);
@@ -178,7 +178,7 @@ test('semanticAction nth dispatches index positionally (find nth <index> <select
   const logPath = joinp(root, 'argv.log');
   await wf(executablePath, `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs');
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 appendFileSync(${JSON.stringify(logPath)}, process.argv.slice(2).join(' ') + '\\n');
 process.stdout.write(JSON.stringify({success:true,data:{}})+'\\n');
 `);
@@ -205,7 +205,7 @@ test('batch open to private IP literal is rejected before dispatch', async () =>
   const { join: joinp2 } = await import('node:path');
   const root = await mkd2(joinp2(td2(), 'pi-atlas-batch-ssrf-'));
   const executablePath = joinp2(root, 'agent-browser.cjs');
-  await wf2(executablePath, '#!/usr/bin/env node\nif (process.argv.includes("--version")) { console.log("agent-browser 0.38.1"); } else { process.exit(1); }\n');
+  await wf2(executablePath, '#!/usr/bin/env node\nif (process.argv.includes("--version")) { console.log("agent-browser 0.43.0"); } else { process.exit(1); }\n');
   await chmod2(executablePath, 0o700);
   const adapter = new AgentBrowserAdapter({ executablePath, runtimeRoot: joinp2(root, 'runtime') });
   try {
@@ -251,7 +251,7 @@ test('select dispatches option values via stdin batch, never argv', async () => 
   const stdinPath = joinp4(root, 'stdin.log');
   await wf4(executablePath, `#!/usr/bin/env node
 const { appendFileSync: afs } = require('node:fs');
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 let body = '';
 process.stdin.on('data', (c) => { body += c; });
 process.stdin.on('end', () => {
@@ -288,7 +288,7 @@ test('batch navigation commands are rejected in loopback sessions', async () => 
   const { join: joinp5 } = await import('node:path');
   const root = await mkd5(joinp5(td5(), 'pi-atlas-batch-loopback-'));
   const executablePath = joinp5(root, 'agent-browser.cjs');
-  await wf5(executablePath, '#!/usr/bin/env node\nif (process.argv.includes("--version")) { console.log("agent-browser 0.38.1"); } else { process.exit(1); }\n');
+  await wf5(executablePath, '#!/usr/bin/env node\nif (process.argv.includes("--version")) { console.log("agent-browser 0.43.0"); } else { process.exit(1); }\n');
   await chmod5(executablePath, 0o700);
   const adapter = new AgentBrowserAdapter({
     executablePath,
@@ -342,7 +342,7 @@ test('batch dispatches preflight-normalized navigation URLs preserving order', a
   const stdinPath = joinp6(root, 'stdin.log');
   await wf6(executablePath, `#!/usr/bin/env node
 const { appendFileSync: afs } = require('node:fs');
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 let body = '';
 process.stdin.on('data', (c) => { body += c; });
 process.stdin.on('end', () => {
@@ -382,7 +382,7 @@ test('snapshot returns error when no browser session exists', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-atlas-snapshot-no-session-'));
   const executablePath = join(root, 'agent-browser.cjs');
   await writeFile(executablePath, `#!/usr/bin/env node
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 process.stderr.write('no browser session');
 process.exit(1);
 `);
@@ -408,7 +408,7 @@ test('wait with selector scopes text match to the element', async () => {
   const executablePath = join(root, 'agent-browser.cjs');
   await mkdir(runtimeRoot, { recursive: true });
   await writeFile(executablePath, `#!/usr/bin/env node
-if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.38.1\\n'); process.exit(0); }
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
 if (process.argv[2] === 'wait') { process.stdout.write(JSON.stringify({ success: true }) + '\\n'); process.exit(0); }
 if (process.argv[2] === 'get' && process.argv[3] === 'text') {
   const sel = process.argv[4] ?? '';

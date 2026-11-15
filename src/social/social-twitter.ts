@@ -4,7 +4,7 @@
 // for the two verified Twitter backends:
 //   - `twitter-cli` 0.8.5 (Python, cookie session in its trusted local store;
 //     spawned with buildPythonChildEnvironment())
-//   - `opencli-twitter` (OpenCLI 1.8.8, `twitter` site commands, always `-f json`;
+//   - `opencli-twitter` (OpenCLI 2.0.3, `twitter` site commands, always `-f json`;
 //     spawned with openCliChildEnv() so operator-owned OPENCLI_* passes through)
 //
 // Workers never choose global fallback order; the central integrator
@@ -78,7 +78,7 @@ export const TWITTER_BACKEND_CAPABILITIES: readonly BackendCapability[] = [
     name: 'opencli-twitter',
     type: 'external',
     command: 'opencli',
-    verifiedVersion: '1.8.8',
+    verifiedVersion: '2.0.3',
     operations: operations([
       { action: 'search', upstreamAction: ['twitter', 'search'] },
       { action: 'get_post', upstreamAction: ['twitter', 'thread'] },

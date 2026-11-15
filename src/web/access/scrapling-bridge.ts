@@ -41,33 +41,20 @@ def main():
 
         if action == "fetch":
             try:
-                from scrapling.fetchers import Fetcher, DynamicFetcher, StealthyFetcher
+                # Scrapling 0.5 uses Patchright-based StealthyFetcher for all
+                # browser fetches. The old DynamicFetcher was removed.
+                from scrapling.fetchers import Fetcher, StealthyFetcher
                 url = cmd["url"]
                 fetcher_name = cmd.get("fetcher", "stealthy")
-                timeout = cmd.get("timeout", 30000)
+                timeout_ms = cmd.get("timeout", 30000)
                 proxy = cmd.get("proxy")
 
-                fetcher_kwargs = {}
-                if proxy:
-                    fetcher_kwargs["proxy"] = proxy
-                if cmd.get("solve_cloudflare"):
-                    fetcher_kwargs["cloudflare_solver"] = True
-                # Explicit safe redirect policy: the static Fetcher rejects
-                # hops to internal/private IPs (SSRF protection); the cap
-                # bounds redirect chains. Browser-engine fetchers ignore
-                # unknown kwargs, so this stays on the verified static path —
-                # the Node boundary still validates the final URL for all paths.
+                # The static Fetcher uses seconds and explicitly verifies each
+                # redirect against private/internal addresses. The browser
+                # fetcher uses milliseconds and blocks known sensitive hosts;
+                # Node separately checks the final URL. Container egress is
+                # still required to guard browser DNS/redirect rebindings.
                 safe_redirect_kwargs = {"follow_redirects": "safe", "max_redirects": 10}
-
-                # Browser-engine route interception (enforced by Scrapling via
-                # Playwright request abortion, suffix-matched on domain names).
-                # Mirrors the Node BLOCKED_HOSTNAMES plus the highest-risk IP
-                # literals (loopback, link-local, cloud metadata, common gateway
-                # addresses). CIDR ranges cannot be expressed here - only the
-                # static Fetcher safe-redirect mode and the Node final-URL check
-                # cover those. Packets to a redirect target can already have left
-                # the host before Node revalidates: container egress stays the
-                # authoritative boundary for browser-engine fetchers.
                 browser_blocked = {
                     "localhost", "metadata", "metadata.google.internal",
                     "metadata.azure.com", "instance-data",
@@ -79,29 +66,23 @@ def main():
                     "192.168.0.1", "192.168.1.1",
                     "172.16.0.1", "172.17.0.1",
                 }
-
-                if fetcher_name == "dynamic":
-                    fetcher = DynamicFetcher(**fetcher_kwargs)
-                elif fetcher_name == "fetcher":
-                    fetcher = Fetcher(**{**fetcher_kwargs, **safe_redirect_kwargs})
-                else:
-                    fetcher = StealthyFetcher(**fetcher_kwargs)
-                # Older Scrapling releases predate blocked_domains: retry
-                # without it rather than failing into a silent downgrade loop.
-                # (Static Fetcher stays on safe-redirect kwargs only.)
-                if fetcher_name in ("dynamic", "stealthy"):
-                    try:
-                        fetcher = (DynamicFetcher if fetcher_name == "dynamic" else StealthyFetcher)(
-                            **{**fetcher_kwargs, "blocked_domains": browser_blocked})
-                    except TypeError:
-                        pass
-
-                # Fetcher.get timeout is in seconds
-                timeout_sec = timeout / 1000 if timeout > 1000 else timeout
                 if fetcher_name == "fetcher":
-                    result = fetcher.get(url, timeout=timeout_sec, **safe_redirect_kwargs)
+                    kwargs = {**safe_redirect_kwargs, "timeout": timeout_ms / 1000}
+                    if proxy:
+                        kwargs["proxy"] = proxy
+                    result = Fetcher.get(url, **kwargs)
                 else:
-                    result = fetcher.get(url, timeout=timeout_sec)
+                    # Backward-compatible dynamic config maps to the only
+                    # supported browser engine. Do not silently downgrade it
+                    # to unprotected static HTTP.
+                    kwargs = {
+                        "timeout": timeout_ms,
+                        "blocked_domains": browser_blocked,
+                        "solve_cloudflare": bool(cmd.get("solve_cloudflare")),
+                    }
+                    if proxy:
+                        kwargs["proxy"] = proxy
+                    result = StealthyFetcher.fetch(url, **kwargs)
                 # Extract same-page links if requested
                 links = []
                 if cmd.get("extract_links"):
@@ -168,6 +149,8 @@ if __name__ == "__main__":
 // ── Public Interfaces (spec) ──
 
 export interface ScraplingBridgeOptions {
+  /** Merged operator config, including PI_SEARCH_SCRAPLING_PYTHON_PATH. */
+  env?: Record<string, string | undefined>;
   pythonPath?: string;
   fetcher?: 'fetcher' | 'dynamic' | 'stealthy';
   solveCloudflare?: boolean;
@@ -210,6 +193,7 @@ export class ScraplingBridge {
     extractLinks: boolean;
   };
   private readonly _enabled: boolean;
+  private readonly _env: Record<string, string | undefined>;
   private readonly _signal: AbortSignal | undefined;
   private readonly _lookup: DnsLookup | undefined;
   private readonly _spawn: typeof spawn;
@@ -230,7 +214,8 @@ export class ScraplingBridge {
   private _onChildError: ((err: Error) => void) | undefined;
 
   constructor(options?: ScraplingBridgeOptions) {
-    const env = process.env;
+    const env = options?.env ?? process.env;
+    this._env = env;
     // Auto-detect: always enabled unless explicitly disabled
     const envEnabled = env.PI_SEARCH_SCRAPLING_ENABLED;
     this._enabled = envEnabled === undefined || (envEnabled !== '0' && envEnabled !== 'false' && envEnabled !== '');
@@ -296,7 +281,8 @@ export class ScraplingBridge {
     // the Python engine follows redirects / resolves DNS on its own. The
     // static 'fetcher' path additionally gets safe-redirect kwargs; the
     // browser-engine paths (dynamic/stealthy) get only suffix-matched
-    // blocked_domains. Container egress is the authoritative boundary.
+    // blocked_domains. Scrapling 0.5 maps legacy dynamic to stealthy;
+    // container egress is the authoritative boundary.
     // Proxy passthrough is operator-owned: a proxy can relay anywhere, so a
     // configured proxy must itself be trusted. Fail closed on malformed proxy.
     let proxy: string | null = this.options.proxy ?? null;
@@ -479,7 +465,7 @@ export class ScraplingBridge {
 
     const child = this._spawn(this.options.pythonPath, [scriptPath], {
       stdio: ['pipe', 'pipe', 'inherit'],
-      env: buildPythonChildEnvironment(),
+      env: buildPythonChildEnvironment(this._env),
     });
     this._child = child;
 
@@ -624,7 +610,7 @@ export class ScraplingBridge {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const child = this._spawn(this.options.pythonPath, [scriptPath], {
         stdio: ['pipe', 'pipe', 'inherit'],
-        env: buildPythonChildEnvironment(),
+        env: buildPythonChildEnvironment(this._env),
       });
 
       let buffer = '';

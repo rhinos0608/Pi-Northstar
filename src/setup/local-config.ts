@@ -66,6 +66,7 @@ const mappings: Array<[string, string]> = [
   ['browser.cdpEndpoint', 'BROWSER_CDP_ENDPOINT'],
   ['browser.profileDir', 'BROWSER_PROFILE_DIR'],
   ['scrapling.proxy', 'PI_SEARCH_SCRAPLING_PROXY'],
+  ['scrapling.pythonPath', 'PI_SEARCH_SCRAPLING_PYTHON_PATH'],
   ['embedding.enabled', 'PI_SEARCH_EMBEDDING_ENABLED'],
   ['embedding.model', 'PI_SEARCH_EMBEDDING_MODEL'],
   ['embedding.dimensions', 'PI_SEARCH_EMBEDDING_DIMENSIONS'],

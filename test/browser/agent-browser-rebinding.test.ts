@@ -10,7 +10,7 @@ import type { DnsLookup } from '../../src/network-policy.js';
 function fakeScript(): string {
   return `#!/usr/bin/env node
 const args=process.argv.slice(2);
-if(args[0]==='--version'){process.stdout.write('agent-browser 0.38.1\\n');process.exit(0);}
+if(args[0]==='--version'){process.stdout.write('agent-browser 0.43.0\\n');process.exit(0);}
 function out(o){ process.stdout.write(JSON.stringify(o)+'\\n'); }
 if(args[0]==='batch'){
   let body=''; process.stdin.on('data',c=>body+=c); process.stdin.on('end',()=>{

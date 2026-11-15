@@ -1,5 +1,5 @@
 // Stage 2 social worker for the OpenCLI backends: Facebook, Instagram, and
-// LinkedIn (verified against OpenCLI 1.8.8, `-f json` output).
+// LinkedIn (verified against OpenCLI 2.0.3, `-f json` output).
 //
 // This worker owns the closed argv mapping, the sanitized child environment,
 // JSON payload parsing, and platform normalization for its three platforms.
@@ -32,9 +32,9 @@ import {
   type SocialRequest,
 } from './social-contract.js';
 
-// ── Verified capability registry data (OpenCLI 1.8.8) ──
+// ── Verified capability registry data (OpenCLI 2.0.3) ──
 
-export const OPENCLI_VERSION = '1.8.8';
+export const OPENCLI_VERSION = '2.0.3';
 export const OPENCLI_BACKEND = 'opencli';
 
 const COMMAND_TIMEOUT_MS = 120_000;

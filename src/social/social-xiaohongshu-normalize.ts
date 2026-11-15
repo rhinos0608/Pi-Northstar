@@ -439,7 +439,7 @@ function normalizeXhsCliPayload(request: SocialRequest, payload: unknown, backen
   return finishPage(state, request);
 }
 
-// ── opencli normalization (row shapes from verified 1.8.8 column lists) ──
+// ── opencli normalization (row shapes from original 1.8.8 column lists (2.0.3 help rechecked)) ──
 
 function noteIdFromUrl(url: string): string | undefined {
   try {

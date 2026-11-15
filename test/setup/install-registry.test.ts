@@ -94,7 +94,7 @@ test('installAllowed defaults to enabled', () => {
   assert.equal(installAllowed({ PI_SEARCH_ALLOW_INSTALL: 'off' }), false);
 });
 
-test('installer pins verified CLI versions (opencli 1.8.8, twitter-cli 0.8.5)', { skip: requiresPosixInstallShim }, async () => {
+test('installer pins verified CLI versions (opencli 2.0.3, twitter-cli 0.8.5)', { skip: requiresPosixInstallShim }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-extension-search-installer-pinned-'));
   try {
     // PATH offers only pipx (exit 0): twitter-cli installs via pipx with a
@@ -115,17 +115,17 @@ test('installer pins verified CLI versions (opencli 1.8.8, twitter-cli 0.8.5)', 
   }
 });
 
-test('installer pins opencli npm spec to verified 1.8.8', { skip: requiresPosixInstallShim }, async () => {
+test('installer pins opencli npm spec to verified 2.0.3', { skip: requiresPosixInstallShim }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-extension-search-installer-opencli-'));
   try {
     const npm = join(dir, 'npm');
-    await writeFile(npm, plantingScript(dir, 'opencli', '1.8.8'));
+    await writeFile(npm, plantingScript(dir, 'opencli', '2.0.3'));
     await chmod(npm, 0o700);
 
     const result = await runSetupInstall('install_channels', { PATH: dir }, ['facebook']);
     const opencli = result.installers.find((installer) => installer.id === 'opencli');
     assert.equal(opencli?.status, 'installed');
-    assert.deepEqual(opencli?.command, ['npm', 'install', '-g', '@jackwener/opencli@1.8.8']);
+    assert.deepEqual(opencli?.command, ['npm', 'install', '-g', '@jackwener/opencli@2.0.3']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

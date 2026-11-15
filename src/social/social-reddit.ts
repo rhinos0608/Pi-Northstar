@@ -7,7 +7,7 @@
 // Backends, in the binding auth order (cookie → anonymous → api_key), with
 // the Reddit preference OpenCLI → rdt-cli → native within an equal tier:
 //   - reddit-cookie (native www.reddit.com JSON, cookie session, rejects redirects)
-//   - OpenCLI 1.8.8 (external CLI, always `-f json`, anonymous on public data)
+//   - OpenCLI 2.0.3 (external CLI, always `-f json`, anonymous on public data)
 //   - rdt-cli 0.4.2 (external Python CLI, `--json`, `--after` cursor)
 //   - reddit-oauth  (native oauth.reddit.com, optional API key, public actions only)
 //
@@ -82,7 +82,7 @@ export const REDDIT_BACKEND_CAPABILITIES: readonly BackendCapability[] = [
     name: 'OpenCLI',
     type: 'external',
     command: 'opencli',
-    verifiedVersion: '1.8.8',
+    verifiedVersion: '2.0.3',
     operations: [
       op('search', ['reddit search'], ['anonymous'], 'none'),
       op('get_post', ['reddit read'], ['anonymous'], 'none'),
