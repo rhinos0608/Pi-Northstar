@@ -363,7 +363,7 @@ export function intentToGatherActionLike(intent: GatherIntent): GatherActionLike
     case 'research_search':
       return { kind: 'research_search' };
     case 'github_search':
-      return { kind: 'github' };
+      return { kind: 'github', scope: intent.scope };
     case 'social_search':
       return { kind: 'social', platform: intent.platform };
     case 'video_transcript':

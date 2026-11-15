@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   DEFAULT_SOCIAL_LIMIT,
+  MAX_SELECTOR_LENGTH,
   SOCIAL_ACTIONS,
   SOCIAL_CANONICAL_ACTIONS,
   SOCIAL_ENTITY_KINDS,
@@ -195,6 +196,9 @@ test('aux fields are honored per platform/action with closed vocabularies', () =
   });
   assert.equal(redditSearch.request.sort, 'comments');
   assert.equal(redditSearch.request.timeRange, 'week');
+  socialError('invalid_request', () => validateSocialRequest({
+    platform: 'reddit', action: 'search', query: 'rust', timeRange: 'fortnight',
+  }));
   // Unsupported sort values reject instead of disappearing downstream.
   socialError('invalid_request', () => validateSocialRequest({
     platform: 'reddit', action: 'search', query: 'rust', sort: 'bogus',
@@ -213,6 +217,12 @@ test('aux fields are honored per platform/action with closed vocabularies', () =
   socialError('invalid_request', () => validateSocialRequest({
     platform: 'twitter', action: 'search', query: 'pi', timeRange: 'last week',
   }));
+  socialError('invalid_request', () => validateSocialRequest({
+    platform: 'twitter', action: 'search', query: 'pi', timeRange: '2026-02-30',
+  }));
+  assert.equal(validateSocialRequest({
+    platform: 'twitter', action: 'search', query: 'pi', timeRange: '2024-02-29',
+  }).request.timeRange, '2024-02-29');
   socialError('invalid_request', () => validateSocialRequest({
     platform: 'twitter', action: 'get_profile', user: 'naval', feedVariant: 'following',
   }));
@@ -299,6 +309,13 @@ test('canonical URLs extract selectors and satisfy requirements', () => {
     platform: 'xiaohongshu', action: 'get_post', url: 'https://xiaohongshu.com/explore/65f0a1b2c3d4e5f6a7b8c9d0',
   });
   assert.equal(xhs.request.postId, '65f0a1b2c3d4e5f6a7b8c9d0');
+});
+
+test('URL-derived selectors obey the direct-selector length bound', () => {
+  const longHandle = 'a'.repeat(MAX_SELECTOR_LENGTH + 1);
+  socialError('invalid_request', () => validateSocialRequest({
+    platform: 'v2ex', action: 'get_profile', url: `https://v2ex.com/member/${longHandle}`,
+  }));
 });
 
 test('explicit selectors win over URL-derived ones', () => {
@@ -500,6 +517,34 @@ test('envelope validator rejects NaN metrics, invalid dates, malformed URLs, and
 
   assert.ok(!validateSocialEntity({ kind: 'social_post' }).ok);
   assert.ok(!validateSocialEntity('not an object').ok);
+});
+
+test('entity validator rejects wrong-typed optional fields before rendering or transport', () => {
+  const invalid: unknown[] = [
+    postEntity({ title: 123 as never }),
+    postEntity({ communityId: 123 as never }),
+    postEntity({ media: [{ type: 'audio' }] as never }),
+    postEntity({ media: [{ type: 'image', altText: 123 }] as never }),
+    {
+      version: 1, kind: 'social_account', id: 'u1', platform: 'twitter', backend: 'b', bio: 123,
+    },
+    {
+      version: 1, kind: 'social_community', id: 'g1', platform: 'reddit', backend: 'b', description: 123,
+    },
+    {
+      version: 1, kind: 'social_media', id: 'm1', platform: 'twitter', backend: 'b',
+      postId: 'p1', mediaType: 'image', altText: 123,
+    },
+    {
+      version: 1, kind: 'social_notification', id: 'n1', platform: 'twitter', backend: 'b', text: 123,
+    },
+    {
+      version: 1, kind: 'social_reference', id: 'r1', platform: 'facebook', backend: 'b', snippet: 123,
+    },
+  ];
+  for (const entity of invalid) {
+    assert.equal(validateSocialEntity(entity).ok, false, JSON.stringify(entity));
+  }
 });
 
 test('page validator enforces pagination consistency', () => {

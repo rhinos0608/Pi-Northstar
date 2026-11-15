@@ -238,6 +238,9 @@ function validateActor(value: unknown, issues: string[]): void {
   if (actor.profileUrl !== undefined && typeof actor.profileUrl === 'string' && !isValidHttpUrl(actor.profileUrl)) {
     issues.push('actor.profileUrl is not a valid http(s) URL');
   }
+  if (actor.avatarUrl !== undefined && typeof actor.avatarUrl === 'string' && !isValidHttpUrl(actor.avatarUrl)) {
+    issues.push('actor.avatarUrl is not a valid http(s) URL');
+  }
   if (actor.verified !== undefined && typeof actor.verified !== 'boolean') {
     issues.push('actor.verified must be a boolean');
   }
@@ -260,6 +263,36 @@ function validateMetrics(value: unknown, path: string, issues: string[]): void {
       issues.push(`${path}.${key} must be a finite number`);
     }
   }
+}
+
+function validateOptionalStringField(
+  row: Record<string, unknown>,
+  key: string,
+  issues: string[],
+  path: string = key,
+): void {
+  if (row[key] !== undefined && typeof row[key] !== 'string') issues.push(`${path} must be a string`);
+}
+
+function validateOptionalHttpUrlField(
+  row: Record<string, unknown>,
+  key: string,
+  issues: string[],
+  path: string = key,
+): void {
+  const value = row[key];
+  if (value === undefined) return;
+  if (typeof value !== 'string' || !isValidHttpUrl(value)) issues.push(`${path} is not a valid http(s) URL`);
+}
+
+function validateOptionalFiniteNumberField(
+  row: Record<string, unknown>,
+  key: string,
+  issues: string[],
+  path: string = key,
+): void {
+  const value = row[key];
+  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) issues.push(`${path} must be a finite number`);
 }
 
 export function validateSocialEntity(value: unknown): { ok: boolean; issues: string[] } {
@@ -296,6 +329,7 @@ export function validateSocialEntity(value: unknown): { ok: boolean; issues: str
     if (!['post', 'article', 'note', 'topic'].includes(entity.contentType as string)) {
       issues.push('contentType must be post, article, note, or topic');
     }
+    for (const key of ['title', 'text', 'communityId', 'threadId', 'parentId']) validateOptionalStringField(entity, key, issues);
     validateActor(entity.author, issues);
     validateMetrics(entity.metrics, 'metrics', issues);
     if (entity.media !== undefined) {
@@ -311,42 +345,51 @@ export function validateSocialEntity(value: unknown): { ok: boolean; issues: str
           for (const key of Object.keys(row)) {
             if (!mediaAllowed.has(key)) issues.push(`media[${index}].${key} is not a known field`);
           }
-          if (row.url !== undefined && (typeof row.url !== 'string' || !isValidHttpUrl(row.url))) {
-            issues.push(`media[${index}].url is not a valid http(s) URL`);
+          if (row.type !== undefined && !['image', 'video', 'gif', 'link'].includes(row.type as string)) {
+            issues.push(`media[${index}].type must be image, video, gif, or link`);
           }
+          validateOptionalHttpUrlField(row, 'url', issues, `media[${index}].url`);
+          validateOptionalHttpUrlField(row, 'thumbnailUrl', issues, `media[${index}].thumbnailUrl`);
+          validateOptionalStringField(row, 'altText', issues, `media[${index}].altText`);
+          validateOptionalFiniteNumberField(row, 'width', issues, `media[${index}].width`);
+          validateOptionalFiniteNumberField(row, 'height', issues, `media[${index}].height`);
         }
       }
     }
   } else if (kind === 'social_comment') {
     if (typeof entity.postId !== 'string' || entity.postId.trim().length === 0) issues.push('postId is required');
     if (typeof entity.text !== 'string' || entity.text.trim().length === 0) issues.push('text is required');
+    validateOptionalStringField(entity, 'parentCommentId', issues);
     if (entity.depth !== undefined && (typeof entity.depth !== 'number' || !Number.isFinite(entity.depth))) {
       issues.push('depth must be a finite number');
     }
     validateActor(entity.author, issues);
     validateMetrics(entity.metrics, 'metrics', issues);
+  } else if (kind === 'social_account') {
+    for (const key of ['handle', 'displayName', 'bio']) validateOptionalStringField(entity, key, issues);
+    validateMetrics(entity.metrics, 'metrics', issues);
   } else if (kind === 'social_thread') {
     if (typeof entity.rootPostId !== 'string' || entity.rootPostId.trim().length === 0) issues.push('rootPostId is required');
-    if (entity.title !== undefined && typeof entity.title !== 'string') issues.push('title must be a string');
-    if (entity.text !== undefined && typeof entity.text !== 'string') issues.push('text must be a string');
+    validateOptionalStringField(entity, 'title', issues);
+    validateOptionalStringField(entity, 'text', issues);
     if (entity.postIds !== undefined && (!Array.isArray(entity.postIds) || entity.postIds.some((id) => typeof id !== 'string'))) {
       issues.push('postIds must be an array of strings');
     }
     validateActor(entity.author, issues);
+    validateMetrics(entity.metrics, 'metrics', issues);
+  } else if (kind === 'social_community') {
+    validateOptionalStringField(entity, 'name', issues);
+    validateOptionalStringField(entity, 'description', issues);
     validateMetrics(entity.metrics, 'metrics', issues);
   } else if (kind === 'social_media') {
     if (typeof entity.postId !== 'string' || entity.postId.trim().length === 0) issues.push('postId is required');
     if (!['image', 'video', 'gif', 'link'].includes(entity.mediaType as string)) {
       issues.push('mediaType must be image, video, gif, or link');
     }
-    if (entity.thumbnailUrl !== undefined && (typeof entity.thumbnailUrl !== 'string' || !isValidHttpUrl(entity.thumbnailUrl))) {
-      issues.push('thumbnailUrl is not a valid http(s) URL');
-    }
-    for (const dim of ['width', 'height'] as const) {
-      if (entity[dim] !== undefined && (typeof entity[dim] !== 'number' || !Number.isFinite(entity[dim]))) {
-        issues.push(`${dim} must be a finite number`);
-      }
-    }
+    validateOptionalHttpUrlField(entity, 'thumbnailUrl', issues);
+    validateOptionalStringField(entity, 'altText', issues);
+    validateOptionalFiniteNumberField(entity, 'width', issues);
+    validateOptionalFiniteNumberField(entity, 'height', issues);
     validateActor(entity.author, issues);
     validateMetrics(entity.metrics, 'metrics', issues);
   } else if (kind === 'social_relationship') {
@@ -364,9 +407,16 @@ export function validateSocialEntity(value: unknown): { ok: boolean; issues: str
     }
     validateActor(entity.actor, issues);
     validateMetrics(entity.metrics, 'metrics', issues);
+  } else if (kind === 'social_topic') {
+    validateOptionalStringField(entity, 'name', issues);
+    validateOptionalStringField(entity, 'description', issues);
+    validateMetrics(entity.metrics, 'metrics', issues);
   } else if (kind === 'social_notification') {
+    for (const key of ['type', 'text', 'relatedEntityId']) validateOptionalStringField(entity, key, issues);
     validateActor(entity.actor, issues);
-  } else {
+  } else if (kind === 'social_reference') {
+    validateOptionalStringField(entity, 'title', issues);
+    validateOptionalStringField(entity, 'snippet', issues);
     validateActor(entity.author, issues);
     validateMetrics(entity.metrics, 'metrics', issues);
   }

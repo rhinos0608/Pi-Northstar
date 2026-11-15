@@ -307,6 +307,25 @@ const PLATFORM_HOME_URL: Readonly<Record<SocialPlatform, string>> = {
   linkedin: 'https://www.linkedin.com/',
 };
 
+// Command-result transport accepts at most 4096 characters per string.
+// Social entities are normalized independently of that transport, so cap
+// only the additive Northstar projection here rather than mutating the
+// canonical SocialPageV1 returned by workers.
+const SOCIAL_NORTHSTAR_STRING_MAX_CHARS = 4_096;
+
+function boundedNorthstarString(value: string): string {
+  return value.length > SOCIAL_NORTHSTAR_STRING_MAX_CHARS
+    ? value.slice(0, SOCIAL_NORTHSTAR_STRING_MAX_CHARS)
+    : value;
+}
+
+function northstarEntityUrl(entity: SocialEntityV1, platform: SocialPlatform): string {
+  const value = entity.url ?? PLATFORM_HOME_URL[platform];
+  return value.length <= SOCIAL_NORTHSTAR_STRING_MAX_CHARS
+    ? value
+    : PLATFORM_HOME_URL[platform];
+}
+
 function entityTitle(entity: SocialEntityV1, platform: SocialPlatform): string {
   if (entity.kind === 'social_post') {
     const text = entity.title ?? entity.text;
@@ -386,16 +405,20 @@ function toNorthstarEntity(
         }
       : undefined;
   const snippet = entitySnippet(entity);
+  const boundedAuthors = authors?.map((author) => ({
+    ...author,
+    name: boundedNorthstarString(author.name),
+  }));
   return {
     entityVersion: 1,
     kind: entity.kind,
-    id: entity.id,
-    source,
-    title: entityTitle(entity, platform),
-    url: entity.url ?? PLATFORM_HOME_URL[platform],
-    ...(snippet !== undefined ? { snippet } : {}),
-    ...(authors !== undefined ? { authors } : {}),
-    ...(entity.publishedAt !== undefined ? { publishedAt: entity.publishedAt } : {}),
+    id: boundedNorthstarString(entity.id),
+    source: boundedNorthstarString(source),
+    title: boundedNorthstarString(entityTitle(entity, platform)),
+    url: northstarEntityUrl(entity, platform),
+    ...(snippet !== undefined ? { snippet: boundedNorthstarString(snippet) } : {}),
+    ...(boundedAuthors !== undefined ? { authors: boundedAuthors } : {}),
+    ...(entity.publishedAt !== undefined ? { publishedAt: boundedNorthstarString(entity.publishedAt) } : {}),
     ...(metrics !== undefined && Object.keys(metrics).length > 0 ? { metrics } : {}),
   };
 }

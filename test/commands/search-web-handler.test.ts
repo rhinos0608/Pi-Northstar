@@ -16,7 +16,8 @@ test('search.web: argument parser rejects cursors and unknown fields', () => {
   assert.throws(() => parseSearchWebArgs({}), /query or queries\[1\.\.8\] is required/);
   assert.throws(() => parseSearchWebArgs({ query: '' }), /query must be a non-empty string/);
   assert.throws(() => parseSearchWebArgs({ query: 'test', queries: ['test'] }), /accepts either query or queries/);
-  assert.throws(() => parseSearchWebArgs({ query: 'test', cursor: 'opaque' }), /cursor requires category "research"/);
+  assert.throws(() => parseSearchWebArgs({ query: 'test', cursor: 'opaque' }), /cursor requires category "github"/);
+  assert.throws(() => parseSearchWebArgs({ query: 'test', category: 'research', cursor: 'opaque' }), /cursor requires category "github"/);
   assert.throws(() => parseSearchWebArgs({ query: 'test', source: 'arxiv' }), /unknown field 'source'/);
   assert.throws(() => parseSearchWebArgs({ query: 'test', unexpected: true }), /unknown field 'unexpected'/);
   assert.throws(() => parseSearchWebArgs({ query: 'test', action: 'invalid' }), /Unsupported search action/);
@@ -198,4 +199,94 @@ test('search.web: canonical status mapping covers success/empty/partial/degraded
   assert.equal(failed.error?.message, 'boom');
   assert.equal(failed.data, null, 'failed outcome carries no data');
   assert.equal(validateCommandResult(failed).ok, true);
+});
+
+test('search.web: github parser accepts scope/cursor/limit for the specialist', () => {
+  const parsed = parseSearchWebArgs({ query: 'mcp server', category: 'github', githubScope: 'repositories', limit: 50 });
+  assert.equal(parsed.githubScope, 'repositories');
+  assert.equal(parsed.limit, 50);
+  const withCursor = parseSearchWebArgs({ query: 'mcp server', category: 'github', cursor: 'opaque' });
+  assert.equal(withCursor.cursor, 'opaque');
+  assert.throws(() => parseSearchWebArgs({ query: 'x', githubScope: 'code' }), /githubScope requires category "github"/);
+  assert.throws(() => parseSearchWebArgs({ query: 'x', category: 'github', limit: 51 }), /limit must be an integer 1\.\.50/);
+});
+
+test('search.web: github rejects unsupported fields before any fetch', async () => {
+  const savedFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    throw new Error('must not dispatch');
+  }) as typeof globalThis.fetch;
+  try {
+    await assert.rejects(
+      () => executeSearchWeb({ query: 'mcp server', category: 'github', includeContent: true }, ctx()),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        const commandResult = (error as { commandResult?: { outcome: string; error?: { category: string } } }).commandResult;
+        assert.ok(commandResult);
+        assert.equal(commandResult.outcome, 'failed');
+        assert.equal(commandResult.error?.category, 'validation');
+        return true;
+      },
+    );
+    assert.equal(calls, 0, 'unsupported github fields must reject before dispatch');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('search.web: github repositories delegate to the github backend with provenance', async () => {
+  const savedFetch = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    seen.push(url);
+    assert.ok(url.startsWith('https://api.github.com/search/repositories'), `must reach the github backend, got ${url}`);
+    return new Response(
+      JSON.stringify({ items: [{ full_name: 'owner/repo', html_url: 'https://github.com/owner/repo', description: 'demo' }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof globalThis.fetch;
+  try {
+    const result = await executeSearchWeb({ query: 'mcp server', category: 'github' }, ctx());
+    const command = (result.details as Record<string, unknown>).northstarCommand as {
+      outcome: string; commandId: string; sources: Array<{ name: string }>;
+    };
+    const validation = validateCommandResult(command);
+    assert.equal(validation.ok, true, `Validation failed: ${validation.issues.join('; ')}`);
+    assert.equal(command.commandId, 'github.search_repos');
+    assert.equal(command.outcome, 'success');
+    assert.ok(command.sources.some((source) => source.name === 'github-api'), 'provenance stays github');
+    assert.ok(!seen.some((url) => url.includes('duckduckgo')), 'no generic web fallback');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('search.web: github trending and code gates hold at the handler', async () => {
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error('must not dispatch');
+  }) as typeof globalThis.fetch;
+  const savedToken = process.env.GITHUB_TOKEN;
+  const savedGh = process.env.GH_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.GH_TOKEN;
+  try {
+    await assert.rejects(
+      () => executeSearchWeb({ query: 'rust framework', category: 'github', githubScope: 'trending' }, ctx()),
+      /exactly "trending"/,
+    );
+    await assert.rejects(
+      () => executeSearchWeb({ query: 'code probe', category: 'github', githubScope: 'code' }, ctx()),
+      /requires a GitHub token/,
+    );
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = savedToken;
+    if (savedGh === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = savedGh;
+  }
 });

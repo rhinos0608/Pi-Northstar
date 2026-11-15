@@ -146,22 +146,13 @@ test('native github trending routes through the handler, not raw dispatch', asyn
   assert.equal(command.outcome, 'success');
 });
 
-test('Pi github trending routes through the handler', async () => {
-  const { registerGitHubTool } = await import('../../src/github/github.js');
-  let execute!: (id: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
-  const pi = {
-    on: () => {},
-    registerTool: (def: { name: string; execute: typeof execute }) => {
-      if (def.name === 'github') execute = def.execute;
-    },
-    registerCommand: () => {},
-  };
-  registerGitHubTool(pi as never, { callTool: async () => ({}), close: async () => {} } as never, {});
+test('no public github tool; internal lane serves trending', async () => {
+  const { commandHandler } = await import('../../src/commands/command-registry.js');
+  const { GITHUB_COMMAND_IDS } = await import('../../src/github/github-contract.js');
+  assert.equal(GITHUB_COMMAND_IDS.trending, 'github.trending');
   const outcome = await withFetch(async () => textResponse(TRENDING_HTML), () =>
-    execute('id', { action: 'trending', since: 'monthly', limit: 2 }),
-  );
-  const wrapped = (outcome as { details: { details: Record<string, unknown> } }).details;
-  const command = wrapped.details.northstarCommand as { commandId: string; outcome: string };
+    commandHandler('github.trending').execute({ action: 'trending', since: 'monthly', limit: 2 }, ctx()));
+  const command = ((outcome as { details: Record<string, unknown> }).details as Record<string, unknown>).northstarCommand as { commandId: string; outcome: string };
   assert.equal(command.commandId, 'github.trending');
   assert.equal(command.outcome, 'success');
 });

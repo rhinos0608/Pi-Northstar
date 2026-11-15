@@ -25,7 +25,7 @@ Use this root skill to choose the right surface. Then read the matching `skills/
 | academic/public-data discovery | `web_search` research category | `northstar research ...` → `skills/research/SKILL.md` |
 | read a known URL / sitemap / cached corpus | `fetch` | `northstar fetch` → `skills/fetch/SKILL.md` |
 | PDF/image/video URL understanding | `fetch` specialization | `northstar fetch` → `skills/fetch/SKILL.md` |
-| repository/code/release/issue facts | `github` | `northstar github ...` → `skills/github/SKILL.md` |
+| repository/code/release/issue facts | `web_search` github category, `fetch`, CLI | `northstar github ...` → `skills/github/SKILL.md` |
 | platform-native discussion/profile reads | `social` | `northstar social ...` → `skills/social/SKILL.md` |
 | structured entity search/enrichment | `kg` | `northstar kg ...` → `skills/kg/SKILL.md` |
 | provider-native graph query/cardinality | `graph` | `northstar graph ...` → `skills/graph/SKILL.md` |
@@ -52,9 +52,9 @@ Use `fetch` after discovery or when a URL is already known. It owns URL reads, s
 
 A `responseId` is a cache/provenance handle, not authority to reacquire a URL. Authenticated fetch profiles are narrower than public fetch and must not fall through to external rendering.
 
-### GitHub
+### GitHub (CLI/internal acquisition; no public Pi tool)
 
-Use `github` instead of web snippets for repository facts. Public reads work anonymously; configured `GITHUB_TOKEN` / `GH_TOKEN` can unlock private material and better quotas. Authentication failure must not silently retry as anonymous.
+There is no `github` Pi tool. Use `web_search` with category `"github"` for specialist discovery, `fetch` for known GitHub URLs, or `northstar github ...` CLI. Public reads work anonymously; configured `GITHUB_TOKEN` / `GH_TOKEN` can unlock private material and better quotas. Authentication failure must not silently retry as anonymous.
 
 ### Social and media
 

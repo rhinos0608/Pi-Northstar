@@ -21,6 +21,7 @@ const ALLOWED_FIELDS: ReadonlySet<string> = new Set([
   'domains',
   'yearFrom',
   'category',
+  'githubScope',
   'knowledge',
   'mode',
   'cursor',
@@ -41,8 +42,9 @@ function fourDigitYear(value: unknown): value is number {
 }
 
 export function parseSearchWebArgs(args: Record<string, unknown>): Record<string, unknown> {
-  if (args.cursor !== undefined) {
-    throw Object.assign(new Error('cursor requires category "research"'), { code: 'cursor_invalid' });
+  const rawCategory = typeof args.category === 'string' ? args.category.trim() : undefined;
+  if (args.cursor !== undefined && rawCategory !== 'github') {
+    throw Object.assign(new Error('cursor requires category "github"'), { code: 'cursor_invalid' });
   }
 
   for (const key of Object.keys(args)) {
@@ -93,8 +95,11 @@ export function parseSearchWebArgs(args: Record<string, unknown>): Record<string
   }
 
   if (args.limit !== undefined) {
-    if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 20) {
-      throw invalidRequest('limit must be an integer 1..20');
+    // GitHub discovery follows the owning github caps (route-enforced per
+    // scope); plain search stays 1..20 here.
+    const maxLimit = rawCategory === 'github' ? 50 : 20;
+    if (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > maxLimit) {
+      throw invalidRequest(`limit must be an integer 1..${maxLimit}`);
     }
     parsed.limit = args.limit;
   }
@@ -134,6 +139,23 @@ export function parseSearchWebArgs(args: Record<string, unknown>): Record<string
 
   if (category !== undefined) {
     parsed.category = category;
+  }
+
+  if (args.githubScope !== undefined) {
+    if (typeof args.githubScope !== 'string' || args.githubScope.trim() === '') {
+      throw invalidRequest('githubScope must be a non-empty string');
+    }
+    if (category !== 'github') {
+      throw invalidRequest('githubScope requires category "github"');
+    }
+    parsed.githubScope = args.githubScope.trim();
+  }
+
+  if (rawCategory === 'github' && args.cursor !== undefined) {
+    if (typeof args.cursor !== 'string' || args.cursor.trim() === '') {
+      throw Object.assign(new Error('cursor must be a non-empty string when provided'), { code: 'cursor_invalid' });
+    }
+    parsed.cursor = args.cursor;
   }
 
   if (args.knowledge !== undefined) {
@@ -350,6 +372,49 @@ export async function executeSearchWeb(args: Record<string, unknown>, context: C
     validatedArgs = parseSearchWebArgs(args);
   } catch (error) {
     return attachFailure(error, context);
+  }
+
+  // GitHub discovery parity with the Pi web_search route: the shared route
+  // validator owns combos/limits, then the existing github backend serves
+  // with its own provenance. No generic web fallback.
+  if (validatedArgs.category === 'github') {
+    const { buildSearchRoute } = await import('../web/web-search-route.js');
+    let route: { tool: string; args: Record<string, unknown> };
+    try {
+      route = buildSearchRoute({
+        ...(typeof validatedArgs.query === 'string' ? { query: validatedArgs.query } : {}),
+        ...(Array.isArray(validatedArgs.queries) ? { queries: validatedArgs.queries } : {}),
+        ...(validatedArgs.limit !== undefined ? { limit: validatedArgs.limit } : {}),
+        category: 'github',
+        ...(typeof validatedArgs.githubScope === 'string' ? { githubScope: validatedArgs.githubScope } : {}),
+        ...(typeof validatedArgs.cursor === 'string' ? { cursor: validatedArgs.cursor } : {}),
+        // Forwarded so the shared route rejects them before dispatch;
+        // the github specialist takes none of these refinements.
+        ...(validatedArgs.includeContent !== undefined ? { includeContent: validatedArgs.includeContent } : {}),
+        ...(validatedArgs.recency !== undefined ? { recency: validatedArgs.recency } : {}),
+        ...(validatedArgs.domains !== undefined ? { domains: validatedArgs.domains } : {}),
+        ...(validatedArgs.yearFrom !== undefined ? { yearFrom: validatedArgs.yearFrom } : {}),
+        ...(validatedArgs.knowledge !== undefined ? { knowledge: validatedArgs.knowledge } : {}),
+      }, { env: context.env });
+    } catch (error) {
+      // Route validation failures are plain Errors; stamp invalid_request
+      // so the envelope maps to the validation category, not web_search.
+      if (error instanceof Error && (error as unknown as { code?: unknown }).code === undefined) {
+        (error as unknown as { code: string }).code = 'invalid_request';
+      }
+      return attachFailure(error, context);
+    }
+    try {
+      const { commandHandler } = await import('./command-registry.js');
+      const { GITHUB_COMMAND_IDS } = await import('../github/github-contract.js');
+      const action = route.args.action as string;
+      const commandId = (GITHUB_COMMAND_IDS as Record<string, string>)[action];
+      if (commandId === undefined) throw new Error(`Unsupported github action "${action}"`);
+      return await commandHandler<Record<string, unknown>, BackendCallResult>(commandId).execute(route.args, context);
+    } catch (error) {
+      if (error instanceof Error && 'commandResult' in error) throw error;
+      return attachFailure(error, context);
+    }
   }
 
   try {

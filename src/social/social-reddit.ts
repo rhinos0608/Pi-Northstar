@@ -7,7 +7,7 @@
 // Backends, in the binding auth order (cookie → anonymous → api_key), with
 // the Reddit preference OpenCLI → rdt-cli → native within an equal tier:
 //   - reddit-cookie (native www.reddit.com JSON, cookie session, rejects redirects)
-//   - OpenCLI 1.8.6 (external CLI, always `-f json`, anonymous on public data)
+//   - OpenCLI 1.8.8 (external CLI, always `-f json`, anonymous on public data)
 //   - rdt-cli 0.4.2 (external Python CLI, `--json`, `--after` cursor)
 //   - reddit-oauth  (native oauth.reddit.com, optional API key, public actions only)
 //
@@ -82,7 +82,7 @@ export const REDDIT_BACKEND_CAPABILITIES: readonly BackendCapability[] = [
     name: 'OpenCLI',
     type: 'external',
     command: 'opencli',
-    verifiedVersion: '1.8.6',
+    verifiedVersion: '1.8.8',
     operations: [
       op('search', ['reddit search'], ['anonymous'], 'none'),
       op('get_post', ['reddit read'], ['anonymous'], 'none'),
@@ -1146,14 +1146,14 @@ function detailThreadPage(request: SocialRequest, plan: SocialBackendPlan, paylo
   // Completeness: root post first, then comments in source structural order.
   // The forest walk caps normalization at limit-1 so the bounded page below
   // holds root + at most limit-1 comments; anything beyond is counted, not built.
-  const { entities, dropped, truncated } = flattenCommentForest(comments, {
+  const { entities, dropped, truncated, unexpanded } = flattenCommentForest(comments, {
     backend: plan.backend,
     postId: root.platformId ?? '',
     includeReplies: request.includeReplies !== false,
     warnings,
     limit: Math.max(0, request.limit - 1),
   });
-  return boundedDetailPage(request, [root, ...entities], warnings, dropped, truncated);
+  return boundedDetailPage(request, [root, ...entities], warnings, dropped, truncated, unexpanded);
 }
 
 function detailCommentsPage(request: SocialRequest, plan: SocialBackendPlan, payload: unknown, warnings: string[]): SocialPageV1 {
@@ -1162,14 +1162,14 @@ function detailCommentsPage(request: SocialRequest, plan: SocialBackendPlan, pay
   if (postId === undefined) {
     throw new SocialError('not_found', 'post not found for comment listing', { platform: 'reddit', backend: plan.backend });
   }
-  const { entities, dropped, truncated } = flattenCommentForest(comments, {
+  const { entities, dropped, truncated, unexpanded } = flattenCommentForest(comments, {
     backend: plan.backend,
     postId,
     includeReplies: request.includeReplies !== false,
     warnings,
     limit: request.limit,
   });
-  return boundedDetailPage(request, entities, warnings, dropped, truncated);
+  return boundedDetailPage(request, entities, warnings, dropped, truncated, unexpanded);
 }
 
 function detailCommentRepliesPage(request: SocialRequest, plan: SocialBackendPlan, payload: unknown, warnings: string[]): SocialPageV1 {
@@ -1179,14 +1179,14 @@ function detailCommentRepliesPage(request: SocialRequest, plan: SocialBackendPla
   }
   const rootRow = firstRow(extraction.children);
   const postId = typeof rootRow?.link_id === 'string' ? rootRow.link_id : request.postId ?? '';
-  const { entities, dropped, truncated } = flattenCommentForest(extraction.children, {
+  const { entities, dropped, truncated, unexpanded } = flattenCommentForest(extraction.children, {
     backend: plan.backend,
     postId,
     includeReplies: true,
     warnings,
     limit: request.limit,
   });
-  return boundedDetailPage(request, entities, warnings, dropped, truncated);
+  return boundedDetailPage(request, entities, warnings, dropped, truncated, unexpanded);
 }
 
 function detailAboutPage(request: SocialRequest, plan: SocialBackendPlan, payload: unknown, warnings: string[], kind: 'account' | 'community'): SocialPageV1 {
@@ -1534,19 +1534,30 @@ function normalizeCommentRow(row: Record<string, unknown>, ctx: CommentRowContex
 
 /** Bounded detail output: slice to limit, mark truncation truthfully.
  * `truncated` counts rows the capped traversal never built; `overflow`
- * covers anything still over limit (e.g. the thread root post). */
-function boundedDetailPage(request: SocialRequest, entities: SocialEntityV1[], warnings: string[], dropped: number, truncated: number): SocialPageV1 {
+ * covers anything still over limit (e.g. the thread root post). `unexpanded`
+ * counts Reddit `kind:more` placeholders, which indicate omitted upstream
+ * content but are not malformed rows and are not caused by our limit. */
+function boundedDetailPage(
+  request: SocialRequest,
+  entities: SocialEntityV1[],
+  warnings: string[],
+  dropped: number,
+  truncated: number,
+  unexpanded: number,
+): SocialPageV1 {
   const limited = entities.slice(0, request.limit);
   const overflow = entities.length - limited.length;
   const cut = truncated + overflow;
+  if (unexpanded > 0) warnings.push(`unexpanded Reddit comments omitted by upstream placeholder: ${unexpanded}`);
   if (cut > 0) warnings.push(`truncated ${cut} rows to limit; detail output is capped at ${request.limit} entities`);
-  return page(limited, warnings, dropped > 0 || cut > 0, noPagination(request));
+  return page(limited, warnings, dropped > 0 || cut > 0 || unexpanded > 0, noPagination(request));
 }
 
 interface ForestResult {
   entities: SocialEntityV1[];
   dropped: number;
   truncated: number;
+  unexpanded: number;
 }
 
 interface ForestWalkState {
@@ -1558,12 +1569,35 @@ interface ForestWalkState {
   dropped: number;
   limit: number;
   truncated: number;
+  unexpanded: number;
+}
+
+function moreCommentPlaceholderCount(node: unknown): number | undefined {
+  if (!isRecord(node)) return undefined;
+  const row = childRow(node);
+  const directKind = typeof node.kind === 'string' ? node.kind : undefined;
+  const rowKind = row !== undefined && typeof row.kind === 'string' ? row.kind : undefined;
+  if (directKind !== 'more' && rowKind !== 'more') return undefined;
+  const count = row !== undefined ? finiteNumber(row.count) : undefined;
+  if (count !== undefined && count > 0) return Math.max(1, Math.floor(count));
+  const children = row?.children;
+  if (Array.isArray(children) && children.length > 0) return children.length;
+  return 1;
+}
+
+function recordUnexpandedPlaceholder(node: unknown, state: ForestWalkState): boolean {
+  const count = moreCommentPlaceholderCount(node);
+  if (count === undefined) return false;
+  state.unexpanded += count;
+  return true;
 }
 
 /** Structural row count of a comment subtree (node + all descendants),
  * without building entities: lets the capped walk report an exact
  * truncation count while skipping the expensive normalization. */
 function countSubtreeRows(node: unknown): number {
+  const placeholderCount = moreCommentPlaceholderCount(node);
+  if (placeholderCount !== undefined) return placeholderCount;
   const row = childRow(node);
   if (row === undefined) return 1;
   let total = 1;
@@ -1573,6 +1607,7 @@ function countSubtreeRows(node: unknown): number {
 
 function walkCommentForest(nodes: unknown[], depth: number, parentCommentId: string | undefined, state: ForestWalkState): void {
   for (const node of nodes) {
+    if (recordUnexpandedPlaceholder(node, state)) continue;
     // At the cap: count the whole subtree as truncated, never build it.
     if (state.entities.length >= state.limit) {
       state.truncated += countSubtreeRows(node);
@@ -1596,9 +1631,12 @@ function walkCommentForest(nodes: unknown[], depth: number, parentCommentId: str
       state.warnings.push('nested replies omitted (includeReplies is false)');
       continue;
     }
-    // Normalization hit the cap mid-siblings: count the rest structurally.
+    // Normalization hit the cap mid-siblings: count the rest structurally,
+    // while keeping upstream `more` placeholders distinct from our cap.
     if (state.entities.length >= state.limit) {
-      for (const reply of replies) state.truncated += countSubtreeRows(reply);
+      for (const reply of replies) {
+        if (!recordUnexpandedPlaceholder(reply, state)) state.truncated += countSubtreeRows(reply);
+      }
       continue;
     }
     walkCommentForest(replies, depth + 1, commentNativeId(row), state);
@@ -1616,9 +1654,19 @@ function flattenCommentForest(
     limit: number;
   },
 ): ForestResult {
-  const state: ForestWalkState = { backend: options.backend, postId: options.postId, includeReplies: options.includeReplies, warnings: options.warnings, entities: [], dropped: 0, limit: options.limit, truncated: 0 };
+  const state: ForestWalkState = {
+    backend: options.backend,
+    postId: options.postId,
+    includeReplies: options.includeReplies,
+    warnings: options.warnings,
+    entities: [],
+    dropped: 0,
+    limit: options.limit,
+    truncated: 0,
+    unexpanded: 0,
+  };
   walkCommentForest(rows, 0, undefined, state);
-  return { entities: state.entities, dropped: state.dropped, truncated: state.truncated };
+  return { entities: state.entities, dropped: state.dropped, truncated: state.truncated, unexpanded: state.unexpanded };
 }
 
 function commentReplies(row: Record<string, unknown>): unknown[] {

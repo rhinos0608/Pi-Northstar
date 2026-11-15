@@ -14,13 +14,13 @@ import { SOCIAL_CANONICAL_ACTIONS as STAGE2_CANONICAL_ACTIONS } from './social/s
 
 export type ReachFamily = 'social' | 'media' | 'web' | 'dev' | 'research' | 'browser';
 
-export const PUBLIC_TOOL_NAMES = ['web_search', 'fetch', 'github', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent'] as const;
+export const PUBLIC_TOOL_NAMES = ['web_search', 'fetch', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent'] as const;
 export type PublicToolName = typeof PUBLIC_TOOL_NAMES[number];
 
 /** Registry marker for internal-acquisition channels with no public tool surface. */
 export type InternalAcquisitionName = 'internal-acquisition';
 
-/** Public surface budget: at most nine model-facing tools. Future domains
+/** Public surface budget: at most nine model-facing tools (eight active). Future domains
  *  require profiles or retrieval/describe redesign, not silent growth. */
 export const MAX_PUBLIC_TOOLS = 9 as const;
 
@@ -150,7 +150,7 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
   {
     id: 'github',
     family: 'dev',
-    publicTool: 'github',
+    publicTool: 'internal-acquisition',
     availability: 'available',
     description: 'GitHub repositories, files, trees, search, trending, issues, pulls, releases, commits, workflows, workflow runs',
     tier: 0,
@@ -573,7 +573,7 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
     family: 'social',
     publicTool: 'social',
     availability: 'available',
-    description: 'LinkedIn people search, profiles, posts, and feed via OpenCLI Chrome session (verified OpenCLI 1.8.6)',
+    description: 'LinkedIn people search, profiles, posts, and feed via OpenCLI Chrome session (verified OpenCLI 1.8.8)',
     tier: 1,
     domains: ['linkedin.com'],
     actions: acts('search', 'get_profile', 'get_user_posts', 'get_feed'),
@@ -584,7 +584,7 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
       actions: ['search', 'get_profile', 'get_user_posts', 'get_feed'],
       probe: { command: 'opencli', args: ['--help'] },
       auth: { required: true },
-      note: 'Verified OpenCLI 1.8.6 opencli-linkedin operations (people-search, profile-read, posts, timeline) using its own Chrome browser session.',
+      note: 'Verified OpenCLI 1.8.8 opencli-linkedin operations (people-search, profile-read, posts, timeline) using its own Chrome browser session.',
     }],
     provider: {
       provider: 'linkedin',

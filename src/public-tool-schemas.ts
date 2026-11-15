@@ -8,13 +8,13 @@ import { researchSourceIds } from './capabilities.js';
 import {
   FETCH_ANSWER_PROMPT_MAX_CHARS,
   MAX_WEB_QUERY_LENGTH,
-  RESEARCH_SEARCH_LIMIT_MAX,
   SEARCH_CATEGORY_NAMES,
   WEB_MAX_CURSOR_LENGTH,
   WEB_SEARCH_MAX_BATCH_QUERIES,
   WEB_SEARCH_MAX_DOMAINS,
 } from './web/web-contract.js';
 import { WEB_PROVIDER_MIN_YEAR_FROM } from './web/web-search-types.js';
+import { GITHUB_SEARCH_PER_PAGE_MAX } from './github/github-request-contract.js';
 import {
   ENHANCE_SELECTOR_KEYS,
   KG_ENHANCE_FIELDS,
@@ -48,8 +48,8 @@ export function buildWebSearchParameters(): TSchema {
     )),
     limit: Type.Optional(Type.Integer({
       minimum: 1,
-      maximum: RESEARCH_SEARCH_LIMIT_MAX,
-      description: 'Max results. Plain web search: 1..20 (default 8). category:"research": 1..30 (default 12).',
+      maximum: GITHUB_SEARCH_PER_PAGE_MAX,
+      description: 'Max results. Plain web search: 1..20 (default 8). category:"research": 1..30 (default 12). category:"github": repositories/code 1..50 (default 20), trending 1..25 (default 10). Runtime enforces the category cap.',
     })),
     yearFrom: Type.Optional(Type.Integer({
       minimum: WEB_PROVIDER_MIN_YEAR_FROM,
@@ -67,7 +67,10 @@ export function buildWebSearchParameters(): TSchema {
       description: "Domain allow/exclude list for plain web search; '-host' excludes.",
     })),
     category: Type.Optional(StringEnum(SEARCH_CATEGORY_NAMES, {
-      description: 'Optional result category. Use "research" for the academic/public-data source set.',
+      description: 'Optional result category. Use "research" for the academic/public-data source set; use "github" for GitHub discovery via githubScope (repositories/code/trending).',
+    })),
+    githubScope: Type.Optional(StringEnum(['repositories', 'code', 'trending'], {
+      description: 'GitHub discovery scope. Requires category:"github". Default repositories. code requires a GitHub token; trending requires query exactly "trending" (daily window) and rejects cursors.',
     })),
     source: Type.Optional(StringEnum(['all', ...researchSourceIds()], {
       description: 'Research-only source pin. Requires category:"research".',
@@ -75,7 +78,7 @@ export function buildWebSearchParameters(): TSchema {
     cursor: Type.Optional(Type.String({
       minLength: 1,
       maxLength: WEB_MAX_CURSOR_LENGTH,
-      description: 'Opaque research continuation cursor. Requires category:"research", a single query, and one exact source (not "all").',
+      description: 'Opaque selector-bound continuation cursor. Research: requires category:"research", a single query, and one exact source (not "all"). GitHub: requires category:"github" with githubScope repositories/code and a single query (trending rejects cursors).',
     })),
     knowledge: Type.Optional(Type.Object({
       entities: Type.Optional(Type.Boolean()),

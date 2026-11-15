@@ -179,14 +179,16 @@ export function selectorSpecFor(platform: SocialPlatform, action: SocialAction):
 // Only fields listed here for a platform/action are honored. Closed string
 // lists are the intersection every backend path supports, so a validated
 // value can never be silently dropped downstream. `timeRange: 'date'` pins
-// YYYY-MM-DD; `timeRange: true` accepts any non-empty string the backends
-// forward verbatim. Actions without an entry honor no aux fields.
+// a real YYYY-MM-DD calendar date; a string array is a closed provider enum.
+// Actions without an entry honor no aux fields.
 export interface SocialAuxSpec {
   sort?: readonly string[];
-  timeRange?: true | 'date';
+  timeRange?: 'date' | readonly string[];
   feedVariant?: readonly string[];
   includeReplies?: true;
 }
+
+const REDDIT_SEARCH_TIME_RANGES = ['hour', 'day', 'week', 'month', 'year', 'all'] as const;
 
 const SOCIAL_AUX_SPECS: Readonly<Record<SocialPlatform, Readonly<Partial<Record<SocialAction, SocialAuxSpec>>>>> = {
   twitter: {
@@ -194,7 +196,7 @@ const SOCIAL_AUX_SPECS: Readonly<Record<SocialPlatform, Readonly<Partial<Record<
     get_feed: { feedVariant: ['for-you', 'following'] },
   },
   reddit: {
-    search: { sort: ['relevance', 'hot', 'top', 'new', 'comments'], timeRange: true },
+    search: { sort: ['relevance', 'hot', 'top', 'new', 'comments'], timeRange: REDDIT_SEARCH_TIME_RANGES },
     get_thread: { includeReplies: true },
     get_comments: { includeReplies: true },
     get_feed: { feedVariant: ['popular', 'all'] },
@@ -216,6 +218,18 @@ export function auxSpecFor(platform: SocialPlatform, action: SocialAction): Soci
 }
 
 export const SOCIAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidSocialDate(value: string): boolean {
+  if (!SOCIAL_DATE_RE.test(value)) return false;
+  const [yearText, monthText, dayText] = value.split('-');
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  return day <= daysInMonth;
+}
 
 function validateAuxField(
   platform: SocialPlatform,
@@ -239,8 +253,8 @@ function validateAuxField(
         `${platform} ${action} invalid ${field} "${String(value).slice(0, 32)}", expected one of: ${(allowed as readonly string[]).join(', ')}`,
       );
     }
-  } else if (allowed === 'date' && !SOCIAL_DATE_RE.test(value)) {
-    throw new SocialError('invalid_request', `${field} must match YYYY-MM-DD, got "${String(value).slice(0, 32)}"`);
+  } else if (allowed === 'date' && !isValidSocialDate(value)) {
+    throw new SocialError('invalid_request', `${field} must be a valid YYYY-MM-DD date, got "${String(value).slice(0, 32)}"`);
   }
   return value;
 }
@@ -370,6 +384,9 @@ export function validateSocialRequest(input: SocialRequestInput): { request: Soc
     for (const [field, value] of Object.entries(extracted)) {
       const key = field as SocialSelectorField;
       if (selectors[key] === undefined && value !== undefined) {
+        if (value.length > MAX_SELECTOR_LENGTH) {
+          throw new SocialError('invalid_request', `${key} derived from url exceeds maximum length of ${MAX_SELECTOR_LENGTH}`);
+        }
         selectors[key] = value;
         warnings.push(`${key} derived from url`);
       }
@@ -440,6 +457,21 @@ const TWITTER_RESERVED_PATHS: ReadonlySet<string> = new Set([
 const INSTAGRAM_RESERVED_PATHS: ReadonlySet<string> = new Set([
   'p', 'reel', 'tv', 'explore', 'stories', 'accounts', 'direct', 'about',
 ]);
+
+/**
+ * Facebook bare-username guard: single-segment account/product paths must
+ * never parse as a profile handle. Multi-segment shapes are matched by
+ * their own branches above; this set only gates the bare /:user branch.
+ */
+const FACEBOOK_RESERVED_PATHS: ReadonlySet<string> = new Set([
+  'groups', 'people', 'profile.php', 'marketplace', 'watch', 'reels',
+  'stories', 'events', 'pages', 'friends', 'messages', 'notifications',
+  'settings', 'login', 'signup', 'help', 'search', 'home', 'explore',
+  'videos', 'photos', 'gaming', 'memories', 'saved', 'jobs', 'ads',
+]);
+
+/** LinkedIn /in/:handle shape; mirrors the OpenCLI worker profile-url gate. */
+const LINKEDIN_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9\-_%]{2,99}$/;
 
 function parseCanonicalUrl(platform: SocialPlatform, url: string): URL {
   if (!isSocialPlatform(platform)) {
@@ -543,9 +575,11 @@ export function extractSelectorsFromUrl(
         return { user: segments[2]! };
       }
       if (first === 'profile.php' && parsed.searchParams.get('id') !== null) {
-        return { user: parsed.searchParams.get('id')! };
+        const id = parsed.searchParams.get('id')!.trim();
+        if (id.length === 0) break;
+        return { user: id };
       }
-      if (segments.length === 1 && /^[A-Za-z0-9.]{5,}$/.test(first)) {
+      if (segments.length === 1 && /^[A-Za-z0-9.]{5,}$/.test(first) && !FACEBOOK_RESERVED_PATHS.has(first.toLowerCase())) {
         return { user: first };
       }
       break;
@@ -574,8 +608,8 @@ export function extractSelectorsFromUrl(
       break;
     }
     case 'linkedin': {
-      // /in/:handle
-      if (first === 'in' && segments[1] !== undefined && segments.length === 2) {
+      // /in/:handle (verified get_profile via profile-read + selector).
+      if (first === 'in' && segments[1] !== undefined && segments.length === 2 && LINKEDIN_HANDLE_RE.test(segments[1]!)) {
         return { user: segments[1]! };
       }
       break;

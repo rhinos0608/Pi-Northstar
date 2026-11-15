@@ -161,7 +161,7 @@ test('pulls list, get, and files normalize', async () => {
   assert.equal(((single.details as Record<string, unknown>).entities as Array<Record<string, unknown>>)[0]?.kind, 'pull');
 
   const files = await withFetch(async (input) => {
-    assert.match(String(input), /\/pulls\/3\/files$/);
+    assert.match(String(input), /\/pulls\/3\/files(\?|$)/);
     return jsonResponse([{ filename: 'src/a.ts', patch: '@@ diff @@' }]);
   }, () => callGithubTool({ action: 'pulls', owner: 'o', repo: 'r', number: 3, files: true }, { env: {} }));
   const fileEntities = (files.details as Record<string, unknown>).entities as Array<Record<string, unknown>>;
@@ -403,7 +403,7 @@ test('search perPage 51+ and trending 26 reject before fetch', async () => {
 test('non-ok responses map cleanly with no URL or body echo', async () => {
   const cases: Array<{ status: number; code: string }> = [
     { status: 401, code: 'authentication_required' },
-    { status: 403, code: 'rate_limited' },
+    { status: 403, code: 'upstream_error' },
     { status: 429, code: 'rate_limited' },
     { status: 404, code: 'not_found' },
     { status: 500, code: 'upstream_error' },

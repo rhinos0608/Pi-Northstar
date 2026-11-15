@@ -5,7 +5,7 @@ import Value from 'typebox/value';
 import { CHANNEL_CAPABILITIES, REACH_FAMILIES, socialPlatforms as registrySocialPlatforms } from '../src/capabilities.js';
 
 // Schema tests exercise explicitly enabled native tools; zero-default behavior is covered in contract.test.ts.
-process.env.PI_SEARCH_NATIVE_TOOLS = 'web_search,fetch,github,social,kg,graph,browser,desktop,agent';
+process.env.PI_SEARCH_NATIVE_TOOLS = 'web_search,fetch,social,kg,graph,browser,desktop,agent';
 
 function registryActionEnum(family: string): string[] {
   return [...new Set(
@@ -330,9 +330,13 @@ test('web_search flat schema advertises shared bounds and documents category cap
   const defs = await captureAllTools();
   const props = (defs.web_search!.parameters as WebSearchSchema).properties ?? {};
   assert.equal(props.limit?.minimum, 1);
-  assert.equal(props.limit?.maximum, 30);
+  assert.equal(props.limit?.maximum, 50);
   assert.ok(/Plain web search: 1\.\.20/.test(props.limit?.description ?? ''));
   assert.ok(/research.*1\.\.30/i.test(props.limit?.description ?? ''));
+  assert.ok(/github.*repositories\/code 1\.\.50/i.test(props.limit?.description ?? ''));
+  assert.ok(/trending 1\.\.25/i.test(props.limit?.description ?? ''));
+  assert.ok('githubScope' in props, 'web_search must expose flat field githubScope');
+  assert.ok(/Requires category:"github"/.test((props.githubScope?.description ?? '')));
 });
 
 test('web_search flat schema exposes knowledge but no agent fields', async () => {
@@ -582,7 +586,7 @@ test('tool_result hook leaves non-external tools untouched and fences external e
 
 test('tool_result hook covers every external tool name', async () => {
   const handlers = await captureHooks();
-  for (const name of ['web_search', 'fetch', 'github', 'social', 'agent', 'browser']) {
+  for (const name of ['web_search', 'fetch', 'social', 'agent', 'browser']) {
     const result = handlers.tool_result!({
       toolName: name,
       content: [{ type: 'text', text: 'plain' }],
@@ -791,7 +795,7 @@ async function captureAllTools(diffbotToken = 'test-token-for-index-tests'): Pro
   const previousSparqlEndpoint = process.env.GRAPH_SPARQL_ENDPOINT;
   const previousNativeTools = process.env.PI_SEARCH_NATIVE_TOOLS;
   process.env.PI_SEARCH_BOOTSTRAP = 'off';
-  process.env.PI_SEARCH_NATIVE_TOOLS = 'web_search,fetch,github,social,kg,graph,browser,desktop,agent';
+  process.env.PI_SEARCH_NATIVE_TOOLS = 'web_search,fetch,social,kg,graph,browser,desktop,agent';
   process.env.DIFFBOT_TOKEN = diffbotToken;
   process.env.GRAPH_SPARQL_ENDPOINT = 'https://sparql.example.org/sparql';
   const pi = {
@@ -988,7 +992,9 @@ test('guidance: web_search flat fields retain research-only documentation', asyn
   }
   assert.ok(/research-only/i.test(props.source?.description ?? ''), 'source must say research-only');
   assert.ok(/1900, current UTC year/i.test(props.yearFrom?.description ?? ''), 'yearFrom must document the supported range');
-  assert.ok(/Research continuation/i.test(props.cursor?.description ?? ''), 'cursor must document research continuation semantics');
+  assert.ok(/selector-bound continuation/i.test(props.cursor?.description ?? ''), 'cursor must document selector-bound continuation semantics');
+  assert.ok(/category:"research"/i.test(props.cursor?.description ?? ''), 'cursor must document the research continuation requirements');
+  assert.ok(/category:"github"/i.test(props.cursor?.description ?? ''), 'cursor must document the github repositories/code continuation requirements');
 });
 
 
@@ -1099,7 +1105,7 @@ test('graph description states native language, provenance, probe countability, 
 
 test('all registered public tool schemas are flat top-level objects', async () => {
   const defs = await captureAllTools();
-  for (const toolName of ['web_search', 'fetch', 'github', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent'] as const) {
+  for (const toolName of ['web_search', 'fetch', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent'] as const) {
     const def = defs[toolName];
     if (!def) continue;
     const parameters = def.parameters as { type?: string; properties?: Record<string, unknown>; anyOf?: unknown; oneOf?: unknown };

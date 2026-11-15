@@ -2,7 +2,7 @@
 // Covers: closed argv mapping (no download/write/file-output/mutation
 // tokens), backend plan ordering and capability coverage, sanitized Python
 // child environment, execution error mapping, and fixture normalization for
-// twitter-cli 0.8.5 and OpenCLI 1.8.6 output shapes.
+// twitter-cli 0.8.5 and OpenCLI 1.8.8 output shapes.
 
 import assert from 'node:assert/strict';
 import { delimiter, join } from 'node:path';
@@ -70,7 +70,7 @@ function workerWithRunner(
   return { worker: new SocialTwitterWorker(workerOptions), recorded };
 }
 
-// ── Fixture shapes (pinned to twitter-cli 0.8.5 / OpenCLI 1.8.6) ──
+// ── Fixture shapes (pinned to twitter-cli 0.8.5 / OpenCLI 1.8.8) ──
 
 const TWITTER_CLI_TWEET = {
   id: '1001',

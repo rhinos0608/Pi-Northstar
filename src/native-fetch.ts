@@ -17,7 +17,14 @@ import { isPdfUrl, extractWebAccessPdfText, loadUnpdfExtractor, WEB_ACCESS_PDF_M
 import { pdfSparsePageWarnings } from './web/access/web-access-pdf-diagnostics.js';
 import { describeFetchedImage, fetchRemoteImage, isImageUrl } from './web/access/web-access-image.js';
 import { selectWebAccessReaderKind } from './web/access/web-access-specialization.js';
+import { executeSocial, type ExecuteSocialOptions } from './social/social.js';
+import {
+  extractSelectorsFromUrl,
+  type SocialAction,
+  type SocialPlatform,
+} from './social/social-contract.js';
 import { validateHttpUrl } from './core/http.js';
+import { SocialError } from './social/social-contract.js';
 import { sanitizeInlineDataUris } from './core/data-uri-sanitize.js';
 import { parseWebAccessAuthProfiles, resolveAuthProfileForUrl, type WebAccessAuthProfile } from './web/access/web-access-auth-contract.js';
 import { resolvePublicHostname } from './network-policy.js';
@@ -201,6 +208,11 @@ export function cacheFetchForRetrieve(input: { query: string; title: string; url
   return cacheFetchEntries(input.query, [{ title: input.title, url: input.url, snippet: input.snippet, content: input.content }]);
 }
 
+// Bound on ref/path split probes for one blob/tree URL: the split count
+// grows with path depth, so over-deep remainders keep only the first
+// splits (first-segment parse plus progressively longer refs).
+export const GITHUB_FETCH_URL_REF_SPLIT_MAX = 8;
+
 // Map a github.com URL onto the existing github tool. Repo roots and
 // blob/tree paths map via parseGithubFetchUrl; issues/pulls map via
 // parseGithubIssuePrFetchUrl onto the issues/pulls actions with `number`
@@ -220,13 +232,26 @@ export function parseGithubFetchUrl(raw: string): Record<string, unknown> | unde
   // Leading `www.` is stripped before host validation so www.github.com
   // routes exactly like github.com (consistent with parseGithubIssuePrFetchUrl).
   if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return undefined;
-  const segs = parsed.pathname.split('/').filter(Boolean);
+  const rawSegs = parsed.pathname.split('/').filter(Boolean);
+  let segs: string[];
+  try {
+    segs = rawSegs.map((segment) => {
+      const decoded = decodeURIComponent(segment);
+      if (decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' || !decoded) throw new Error('invalid GitHub URL path');
+      return decoded;
+    });
+  } catch {
+    return undefined;
+  }
   if (segs.length < 2) return undefined;
   const owner = segs[0]!;
   const repo = segs[1]!.replace(/\.git$/, '');
   if (!owner || !repo) return undefined;
   if (segs.length === 2) return { action: 'repo', owner, repo };
   const kind = segs[2];
+  if (kind === 'tree' && segs.length === 4) {
+    return { action: 'tree', owner, repo, ref: segs[3] };
+  }
   if ((kind === 'blob' || kind === 'tree') && segs.length >= 5) {
     const ref = segs[3];
     const path = segs.slice(4).join('/');
@@ -238,19 +263,322 @@ export function parseGithubFetchUrl(raw: string): Record<string, unknown> | unde
   return undefined;
 }
 
-async function tryGithubUrlFetch(url: string, options: NativeFetchOptions): Promise<BackendCallResult | undefined> {
+/**
+ * Ordered ref/path split candidates for a blob/tree URL, first-segment
+ * parse first then progressively longer refs. A branch name may itself
+ * contain slashes, so the first segment is only a guess: callers probe
+ * each candidate against the GitHub tool and keep a result only when
+ * exactly one identity proves out. Zero or several proven identities
+ * decline (undefined) to the ordinary page fetch for public reads, but
+ * fail closed with invalid_request when GitHub credentials are configured.
+ * Returns undefined for non blob/tree shapes (repo roots stay single).
+ */
+export function githubFetchUrlCandidates(raw: string): Record<string, unknown>[] | undefined {
+  let parsed: URL;
   try {
-    const input = parseGithubFetchUrl(url);
-    if (input) {
-      return await callGithubTool(input, {
-        ...(options.env !== undefined ? { env: options.env } : {}),
-        ...(options.signal !== undefined ? { signal: options.signal } : {}),
-      });
-    }
-  } catch (error) {
-    if (isFetchUrlAbort(error, options.signal)) throw error;
+    parsed = new URL(raw);
+  } catch {
     return undefined;
   }
+  if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return undefined;
+  const rawSegs = parsed.pathname.split('/').filter(Boolean);
+  let segs: string[];
+  try {
+    segs = rawSegs.map((segment) => {
+      const decoded = decodeURIComponent(segment);
+      if (decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' || !decoded) throw new Error('invalid GitHub URL path');
+      return decoded;
+    });
+  } catch {
+    return undefined;
+  }
+  if (segs.length < 4) return undefined;
+  const owner = segs[0]!;
+  const repo = segs[1]!.replace(/\.git$/, '');
+  const kind = segs[2];
+  if ((kind !== 'blob' && kind !== 'tree') || !owner || !repo) return undefined;
+  const rest = segs.slice(3);
+  const action = kind === 'blob' ? 'file' : 'tree';
+  if (kind === 'tree' && rest.length === 1) return [{ action, owner, repo, ref: rest[0] }];
+  // Tree URLs also need the complete remainder as a root-tree ref candidate
+  // (e.g. /tree/feature/foo may mean ref feature/foo at repo root).
+  const candidateCount = kind === 'tree' ? rest.length : rest.length - 1;
+  if (candidateCount > GITHUB_FETCH_URL_REF_SPLIT_MAX) return undefined;
+  const candidates: Record<string, unknown>[] = [];
+  for (let take = 1; take < rest.length; take += 1) {
+    const ref = rest.slice(0, take).join('/');
+    const path = rest.slice(take).join('/');
+    if (!ref || !path) continue;
+    candidates.push({ action, owner, repo, path, ref });
+  }
+  if (kind === 'tree') candidates.push({ action, owner, repo, ref: rest.join('/') });
+  return candidates.length > 0 ? candidates : undefined;
+}
+
+/** Terminal auth failure: never decline to external rendering, which would
+ * spill a private/authenticated fetch into the anonymous page reader. */
+function isGithubUrlAuthFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'authentication_required';
+}
+
+/** Only a not_found failure rules out one ref/path split. Any other
+ * failure class (rate limits, upstream errors, timeouts, validation) is
+ * outcome-unknown for every split: mistaking it for not_found would probe
+ * on and possibly serve a wrong identity or hide the failure behind the
+ * ordinary page fetch. Unknown failures rethrow (fail closed). */
+function isGithubUrlNotFound(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'not_found';
+}
+
+/** Terminal GitHub failures: a 403 permission denial (upstream_error) or an
+ * exhausted-quota signal (rate_limited) is outcome-known and must rethrow —
+ * never decline to the ordinary page fetch, which would hide the failure
+ * behind anonymous content. */
+function isGithubUrlTerminalFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'rate_limited' || code === 'upstream_error';
+}
+
+/** Exact github.com blob/tree shape detector (raw or percent-decoded kind).
+ * True when the host is github.com (optional www./trailing dot) and the
+ * third path segment is blob/tree either raw or after percent-decoding
+ * that segment alone, so encoded kinds (%62lob) count while malformed
+ * path encodings never mask a known kind. */
+function isGithubBlobTreeShape(raw: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return false;
+  const segs = parsed.pathname.split('/').filter(Boolean);
+  if (segs.length < 4 || segs[2] === undefined) return false;
+  if (segs[2] === 'blob' || segs[2] === 'tree') return true;
+  try {
+    const kind = decodeURIComponent(segs[2]);
+    return kind === 'blob' || kind === 'tree';
+  } catch {
+    return false;
+  }
+}
+
+/** True when the fetch carries GitHub credentials (blank-is-absent,
+ * matching githubToken selection). With credentials configured, a not_found
+ * may hide a private resource: it is terminal and must not leak to the
+ * unauthenticated/external page reader. Without credentials the resource is
+ * public-missing and the ordinary page fallback stays eligible. */
+function hasGithubCredentialsForFetchUrl(options: NativeFetchOptions): boolean {
+  const env = (options.env ?? process.env) as Record<string, string | undefined>;
+  const primary = env.GITHUB_TOKEN;
+  if (typeof primary === 'string' && primary.trim().length > 0) return true;
+  const fallback = env.GH_TOKEN;
+  return typeof fallback === 'string' && fallback.trim().length > 0;
+}
+
+/**
+ * Explicit `?ref=` pin on a blob/tree URL. The operator names the ref, so
+ * no split probing is needed: leading remainder segments matching the
+ * pinned ref are the ref echo, the rest is the path. A remainder that does
+ * not start with the pinned ref rejects with invalid_request (never
+ * reinterpreted as a path). Returns
+ * undefined when no usable pin is present (normal split probing applies).
+ */
+export function pinnedGithubFetchIdentity(raw: string): Record<string, unknown> | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return undefined;
+  const pin = parsed.searchParams.get('ref')?.trim();
+  if (!pin) return undefined;
+  const rawSegs = parsed.pathname.split('/').filter(Boolean);
+  let segs: string[];
+  try {
+    segs = rawSegs.map((segment) => {
+      const decoded = decodeURIComponent(segment);
+      if (decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' || !decoded) throw new Error('invalid GitHub URL path');
+      return decoded;
+    });
+  } catch {
+    return undefined;
+  }
+  if (segs.length < 4) return undefined;
+  const owner = segs[0]!;
+  const repo = segs[1]!.replace(/\.git$/, '');
+  const kind = segs[2];
+  if ((kind !== 'blob' && kind !== 'tree') || !owner || !repo) return undefined;
+  const rest = segs.slice(3);
+  const pinSegs = pin.split('/').filter(Boolean);
+  // Explicit pin must prefix-match the URL remainder: the operator named
+  // the ref, so a non-matching remainder is a caller/URL disagreement.
+  // Reject (never reinterpret as a path or probe on). Message is
+  // static: no URL or credential material is echoed.
+  const matches = pinSegs.length > 0 && pinSegs.every((seg, index) => rest[index] === seg);
+  if (!matches) throw new SocialError('invalid_request', 'GitHub ?ref= does not match the URL path');
+  const echo = pinSegs.length;
+  const path = rest.slice(echo).join('/');
+  if (!path) {
+    if (kind === 'tree') return { action: 'tree', owner, repo, ref: pin };
+    throw new SocialError('invalid_request', 'GitHub blob URL requires a file path');
+  }
+  return { action: kind === 'blob' ? 'file' : 'tree', owner, repo, path, ref: pin };
+}
+
+/**
+ * A tree result only proves its ref/path identity when the API returns a
+ * non-empty listing. An empty entries array cannot distinguish "this exact
+ * ref+path resolves to an empty directory" from "the ref is wrong and the
+ * backend normalized to nothing", so it never counts as identity proof.
+ * File results prove identity on success (existence is the claim).
+ */
+function isProvenFetchIdentity(input: Record<string, unknown>, result: BackendCallResult): boolean {
+  if (input.action !== 'tree') return true;
+  const details = (result as { details?: unknown }).details;
+  if (typeof details !== 'object' || details === null) return false;
+  const entities = (details as { entities?: unknown }).entities;
+  if (!Array.isArray(entities)) return false;
+  return entities.some(
+    (entity) =>
+      typeof entity === 'object' &&
+      entity !== null &&
+      (entity as { kind?: unknown }).kind === 'tree' &&
+      Array.isArray((entity as { entries?: unknown }).entries) &&
+      ((entity as { entries: unknown[] }).entries.length > 0),
+  );
+}
+
+/**
+ * GitHub URL specialization with bounded slash-ref resolution. Every
+ * candidate identity is API-probed (at most GITHUB_FETCH_URL_REF_SPLIT_MAX
+ * calls); exactly one proven identity wins. Zero proven identities, or more
+ * than one (ambiguous slash ref: not provably unique), decline (undefined)
+ * to the ordinary page fetch for public reads, but fail closed with
+ * invalid_request/not_found when GitHub credentials are configured — a
+ * first success never wins while a sibling split could also confirm. Only
+ * not_found rules a split out; abort, auth, and any unknown failure rethrow
+ * so a private fetch never spills to external render and an
+ * outcome-unknown failure never hides behind the page fallback. An explicit
+ * `?ref=` pin skips probing with one identity.
+ * `caller` is injectable for tests; production passes callGithubTool.
+ */
+export async function tryGithubFetchUrl(
+  url: string,
+  options: NativeFetchOptions,
+  caller: (input: Record<string, unknown>, options: NativeFetchOptions) => Promise<BackendCallResult> = (input, opts) =>
+    callGithubTool(input, {
+      ...(opts.env !== undefined ? { env: opts.env } : {}),
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    }),
+): Promise<BackendCallResult | undefined> {
+  const pinned = pinnedGithubFetchIdentity(url);
+  const candidates = pinned !== undefined ? [pinned] : githubFetchUrlCandidates(url);
+  // Recognized blob/tree shape with no bounded candidates (over-cap split
+  // count or malformed encoding): public declines to the ordinary page
+  // fetch; credentialed fails closed with invalid_request (no API attempt
+  // was made, so not_found would misreport absence). A malformed encoding
+  // can never be resolved to an identity, so it shares the same
+  // fail-closed verdict. Static message, no URL echoed.
+  if (candidates === undefined && isGithubBlobTreeShape(url)) {
+    if (hasGithubCredentialsForFetchUrl(options)) {
+      throw new SocialError('invalid_request', 'GitHub ref/path could not be resolved: no candidate identity to prove out');
+    }
+    return undefined;
+  }
+  if (candidates !== undefined) {
+    let proven: BackendCallResult | undefined;
+    let provenCount = 0;
+    let lastNotFound: unknown;
+    let notFoundCount = 0;
+    let unprovenSuccess = false;
+    for (const input of candidates) {
+      try {
+        const result = await caller(input, options);
+        if (!isProvenFetchIdentity(input, result)) {
+          unprovenSuccess = true;
+          continue;
+        }
+        provenCount += 1;
+        if (proven === undefined) proven = result;
+      } catch (error) {
+        if (isFetchUrlAbort(error, options.signal)) throw error;
+        if (isGithubUrlAuthFailure(error)) throw error;
+        if (isGithubUrlTerminalFailure(error)) throw error;
+        // Bounded 404 probes continue within the same GitHub API even with
+        // credentials: one split's not_found rules out only that split.
+        // The credentialed verdict is deferred until every candidate has
+        // been probed (sole proof wins; zero/ambiguous fail closed below).
+        if (isGithubUrlNotFound(error)) {
+          lastNotFound = error;
+          notFoundCount += 1;
+          continue;
+        }
+        throw error;
+      }
+    }
+    if (provenCount === 1) return proven;
+    // Credentialed verdicts never decline to the generic page reader.
+    if (hasGithubCredentialsForFetchUrl(options)) {
+      if (provenCount > 1) {
+        throw new SocialError('invalid_request', 'GitHub ref/path is ambiguous: multiple identities proved out');
+      }
+      // Retained not_found only when every candidate failed not_found (a
+      // proven absence). Any unproven success (e.g. an empty tree listing
+      // that cannot prove identity) leaves the identity unresolved: fail
+      // closed with invalid_request rather than conflating empty with
+      // absence. Static message, no URL echoed.
+      if (unprovenSuccess) {
+        throw new SocialError('invalid_request', 'GitHub ref/path could not be resolved: no candidate identity proved out');
+      }
+      if (lastNotFound !== undefined && notFoundCount === candidates.length) throw lastNotFound;
+      if (lastNotFound !== undefined) {
+        throw new SocialError('invalid_request', 'GitHub ref/path could not be resolved: no candidate identity proved out');
+      }
+      throw new SocialError('not_found', 'GitHub not_found: no candidate identity proved out');
+    }
+    return undefined;
+  }
+  let input: Record<string, unknown> | undefined;
+  try {
+    input = parseGithubFetchUrl(url);
+  } catch (error) {
+    // Unparseable/ambiguous shapes decline: no specialization exists, so
+    // the ordinary page reader stays eligible. Abort/auth still propagate.
+    if (isFetchUrlAbort(error, options.signal)) throw error;
+    if (isGithubUrlAuthFailure(error)) throw error;
+    return undefined;
+  }
+  if (!input) return undefined;
+  try {
+    return await caller(input, options);
+  } catch (error) {
+    // Terminal failures (403 permission/upstream_error, rate_limited)
+    // rethrow: hiding them behind the page fetch would misreport failure
+    // as anonymous content. Only a public-missing resource (not_found
+    // without credentials) may take the ordinary page fallback; with
+    // credentials a not_found may hide a private resource and stays
+    // terminal. Anything else is outcome-unknown: fail closed.
+    if (isFetchUrlAbort(error, options.signal)) throw error;
+    if (isGithubUrlAuthFailure(error)) throw error;
+    if (isGithubUrlTerminalFailure(error)) throw error;
+    if (isGithubUrlNotFound(error)) {
+      if (hasGithubCredentialsForFetchUrl(options)) throw error;
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function tryGithubUrlFetch(url: string, options: NativeFetchOptions): Promise<BackendCallResult | undefined> {
+  // Blob/tree/repo specialization with bounded slash-ref resolution.
+  // Abort/auth propagate (no external-render spill); decline (undefined)
+  // falls through to the issue/PR shapes below, then the page reader.
+  const specialized = await tryGithubFetchUrl(url, options);
+  if (specialized !== undefined) return specialized;
   try {
     const pr = parseGithubIssuePrFetchUrl(url);
     if (!pr) return undefined;
@@ -280,7 +608,22 @@ async function tryGithubUrlFetch(url: string, options: NativeFetchOptions): Prom
     };
   } catch (error) {
     if (isFetchUrlAbort(error, options.signal)) throw error;
-    return undefined;
+    // Private issue/PR reads never spill to the anonymous page reader.
+    if (isGithubUrlAuthFailure(error)) throw error;
+    // Terminal failures (403 permission/upstream_error, rate_limited)
+    // rethrow; only a public-missing resource (not_found without
+    // credentials) or no specialization (unparseable/deferred shapes that
+    // throw validation) may take the ordinary page fallback. With
+    // credentials a not_found may hide a private resource and stays
+    // terminal. Anything else is outcome-unknown: fail closed.
+    if (isGithubUrlTerminalFailure(error)) throw error;
+    if (isGithubUrlNotFound(error)) {
+      if (hasGithubCredentialsForFetchUrl(options)) throw error;
+      return undefined;
+    }
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'invalid_request') return undefined;
+    throw error;
   }
 }
 
@@ -878,6 +1221,239 @@ export async function fetchAnswerUrl(
   return withFetchResponseId(result, responseId);
 }
 
+// ── Stage2b deterministic social URL specialization ──
+//
+// Closed (platform + shape + action) map from a fetch URL onto the existing
+// read-only social worker contract (executeSocial). Only shapes with a proven
+// unique canonical mapping specialize; everything else declines (undefined)
+// so the ordinary guarded page reader stays eligible. A mapped URL whose
+// specialist then fails (auth/permission/upstream/policy/not_found) never
+// downgrades to generic external render: the classified error propagates.
+//
+// Deliberate exclusions (no guessed actions):
+// - redd.it and xhslink.com shortlinks: no safe redirect resolution here, so
+//   no IDs are invented; ordinary guarded page fetch applies.
+// - Facebook profiles specialize to get_profile; /groups/:id does not
+//   specialize because get_community ignores the selector.
+// - Instagram post detail (/p/, /reel/, /tv/): unsupported upstream action.
+// - Follower/feed/search/account-state shapes: no mapping; page fallback.
+// - Auth-profile hosts: dispatchSpecializedUrl yields before this runs, so
+//   profile precedence is preserved (social specialists never run
+//   authenticated-from-fetch).
+// - Query mode (singular url+query, urls+query) bypasses specialization: the
+//   query is a chunk-ranking hint over page text, not a canonical entity
+//   read. Raw/answer modes likewise bypass (exact-HTTP / anonymous-Q&A
+//   contracts). The `browse` tool routes directly to agenticBrowseInner and
+//   also bypasses this map.
+
+export interface SocialFetchMapping {
+  platform: SocialPlatform;
+  action: SocialAction;
+  selectors: Record<string, string>;
+}
+
+/** Bare domain or approved content-host prefix match against a closed domain set. */
+function isSocialFetchHost(hostname: string, domains: readonly string[]): boolean {
+  const host = hostname.toLowerCase();
+  return domains.some((domain) => host === domain || host === `www.${domain}` || host === `m.${domain}` || host === `mobile.${domain}`);
+}
+
+const SOCIAL_FETCH_DOMAINS = {
+  twitter: ['twitter.com', 'x.com'],
+  reddit: ['reddit.com'],
+  xiaohongshu: ['xiaohongshu.com'],
+  v2ex: ['v2ex.com'],
+  instagram: ['instagram.com'],
+  facebook: ['facebook.com', 'fb.com'],
+  linkedin: ['linkedin.com'],
+} as const;
+
+/**
+ * Map a fetch URL onto its closed social (platform, action, selectors)
+ * identity. Shape pre-checks select the candidate mapping; the existing
+ * canonical parser (extractSelectorsFromUrl) then validates the URL and
+ * derives selectors, and only the selectors the mapped action honors are
+ * kept — never platform-URL-guessed actions, never stripped-host inference.
+ * Returns undefined when the URL shape lacks a proven unique canonical
+ * mapping (generic page fallback stays eligible).
+ */
+export function parseSocialFetchUrl(raw: string): SocialFetchMapping | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (host.length === 0) return undefined;
+  const segments = parsed.pathname.split('/').filter((segment) => segment.length > 0);
+  const first = segments[0] ?? '';
+
+  let platform: SocialPlatform | undefined;
+  let action: SocialAction | undefined;
+  if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.twitter)) {
+    // /:user/status/:id (also /statuses/) -> thread; bare /:user -> profile.
+    const statusIndex = segments.findIndex((segment) => segment === 'status' || segment === 'statuses');
+    if (statusIndex >= 0 && segments[statusIndex + 1] !== undefined) {
+      platform = 'twitter';
+      action = 'get_thread';
+    } else if (segments.length === 1) {
+      platform = 'twitter';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.reddit)) {
+    // /r/:sub/comments/:id... -> thread; canonical /comments/:id ->
+    // thread (selector revalidated through extractSelectorsFromUrl);
+    // /r/:sub -> community; /u|/user/:name -> profile. redd.it
+    // shortlinks never specialize.
+    if (first === 'r' && segments[2] === 'comments' && segments[3] !== undefined) {
+      platform = 'reddit';
+      action = 'get_thread';
+    } else if (first === 'comments' && segments[1] !== undefined) {
+      platform = 'reddit';
+      action = 'get_thread';
+    } else if (first === 'r' && segments[1] !== undefined && segments.length === 2) {
+      platform = 'reddit';
+      action = 'get_community';
+    } else if ((first === 'u' || first === 'user') && segments[1] !== undefined && segments.length === 2) {
+      platform = 'reddit';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.v2ex)) {
+    // /t/:id -> topic; /go/:node -> community; /member/:name -> profile.
+    if (first === 't' && segments[1] !== undefined && segments.length === 2 && /^\d+$/.test(segments[1]!)) {
+      platform = 'v2ex';
+      action = 'get_topic';
+    } else if (first === 'go' && segments[1] !== undefined && segments.length === 2) {
+      platform = 'v2ex';
+      action = 'get_community';
+    } else if (first === 'member' && segments[1] !== undefined && segments.length === 2) {
+      platform = 'v2ex';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.xiaohongshu)) {
+    // /explore/:id and /discovery/item/:id -> post; /user/profile/:id ->
+    // profile. xhslink.com shortlinks never specialize.
+    if (first === 'explore' && segments.length === 2 && /^[0-9a-f]{24}$/i.test(segments[1]!)) {
+      platform = 'xiaohongshu';
+      action = 'get_post';
+    } else if (first === 'discovery' && segments[1] === 'item' && segments.length === 3 && /^[0-9a-f]{24}$/i.test(segments[2]!)) {
+      platform = 'xiaohongshu';
+      action = 'get_post';
+    } else if (first === 'user' && segments[1] === 'profile' && segments.length === 3) {
+      platform = 'xiaohongshu';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.instagram)) {
+    // Profiles only: Instagram has no post-detail action.
+    if (segments.length === 1) {
+      platform = 'instagram';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.linkedin)) {
+    // /in/:handle -> profile (verified profile-read + user selector).
+    if (first === 'in' && segments.length === 2 && segments[1] !== undefined) {
+      platform = 'linkedin';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else if (isSocialFetchHost(host, SOCIAL_FETCH_DOMAINS.facebook)) {
+    // Profile shapes with a verified get_profile selector: /people/:name/:id,
+    // /profile.php?id=, and an unambiguous bare username path. /groups/:id
+    // must ALWAYS decline: get_community ignores the selector (account-owned
+    // listing), so routing there would misattribute results. Reserved and
+    // multi-segment account paths fall through to the canonical parser,
+    // which rejects them back to page fallback.
+    if (first === 'people' && segments.length === 3 && segments[1] !== undefined && segments[2] !== undefined) {
+      platform = 'facebook';
+      action = 'get_profile';
+    } else if (first === 'profile.php' && segments.length === 1) {
+      platform = 'facebook';
+      action = 'get_profile';
+    } else if (segments.length === 1) {
+      platform = 'facebook';
+      action = 'get_profile';
+    } else {
+      return undefined;
+    }
+  } else {
+    return undefined;
+  }
+  // Canonical validation + selector derivation through the owning contract.
+  // Unrecognized shapes throw there (ambiguous lookalikes, reserved paths,
+  // credentialed/non-default-port URLs): decline to the page reader.
+  let extracted: Partial<Record<string, string>>;
+  try {
+    extracted = extractSelectorsFromUrl(platform, raw);
+  } catch {
+    return undefined;
+  }
+  // Keep only the selectors the mapped action honors (validated selectors,
+  // never the raw URL: the worker must not ignore or reinterpret baggage).
+  // The URL itself is deliberately NOT forwarded: several shapes extract
+  // auxiliary selectors (e.g. reddit community alongside postId) that the
+  // mapped action rejects as unsupported fields.
+  const keep: Partial<Record<SocialAction, readonly string[]>> = {
+    get_thread: ['postId'],
+    get_topic: ['topic'],
+    get_post: ['postId'],
+    get_community: ['community'],
+    get_profile: ['user'],
+  };
+  const wanted = keep[action] ?? [];
+  const selectors: Record<string, string> = {};
+  for (const field of wanted) {
+    const value = extracted[field];
+    if (typeof value === 'string' && value.length > 0) selectors[field] = value;
+  }
+  if (Object.keys(selectors).length !== wanted.length) return undefined;
+  return { platform, action, selectors };
+}
+
+/** Injectable social executor seam (production: executeSocial). */
+export type SocialFetchExecutor = (
+  input: Record<string, unknown>,
+  options: NativeFetchOptions,
+) => Promise<BackendCallResult>;
+
+function defaultSocialFetchExecutor(input: Record<string, unknown>, options: NativeFetchOptions): Promise<BackendCallResult> {
+  const socialOptions: ExecuteSocialOptions = {
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  };
+  return executeSocial(input, socialOptions);
+}
+
+/**
+ * Run the closed-map social specialist for a fetch URL. Unmapped shapes
+ * return undefined (ordinary guarded page fetch stays eligible). A mapped
+ * specialist result returns as-is with its worker provenance; every
+ * specialist failure — abort, auth, permission, upstream, policy,
+ * not_found — propagates and never downgrades to generic external render.
+ * Caller abort propagates as cancellation.
+ */
+export async function trySocialUrlFetch(
+  url: string,
+  options: NativeFetchOptions,
+  executor: SocialFetchExecutor = defaultSocialFetchExecutor,
+): Promise<BackendCallResult | undefined> {
+  const mapping = parseSocialFetchUrl(url);
+  if (mapping === undefined) return undefined;
+  return executor({ platform: mapping.platform, action: mapping.action, ...mapping.selectors }, options);
+}
+
 export async function dispatchSpecializedUrl(url: string, options: NativeFetchOptions): Promise<BackendCallResult | undefined> {
   // Local video files are operator paths, not URLs: interrogate via the
   // video-local extract + tier-gated vision path before any URL handling.
@@ -891,6 +1467,13 @@ export async function dispatchSpecializedUrl(url: string, options: NativeFetchOp
   if (kind === 'github') return tryGithubUrlFetch(url, options);
   if (kind === 'media') return tryMediaUrlFetch(url, options);
   if (kind === 'feed') return tryFeedUrlFetch(url, options);
+  // Social URL specialization (stage2b): deterministic closed-map routing
+  // for plain pages only. trySocialUrlFetch fails closed to undefined so
+  // unmapped shapes keep the page reader below.
+  if (kind === 'page') {
+    const social = await trySocialUrlFetch(url, options);
+    if (social !== undefined) return social;
+  }
   // Image sniff runs only for plain pages: github/media/feed/pdf precedence
   // above is untouched. tryRemoteImageFetch fails closed to undefined.
   return tryRemoteImageFetch(url, options);

@@ -422,6 +422,32 @@ test('every advertised action has a registry backend and every backend op is adv
 
 // ── Additive envelope ──
 
+test('northstar social entity strings are bounded for command-result transport', async () => {
+  const longSnippet = 'x'.repeat(5_000);
+  const harness = stubWorker('facebook', [{ backend: 'opencli', authTier: 'cookie', pagination: 'none' }], (plan, request) => ({
+    entities: [
+      {
+        version: 1,
+        kind: 'social_reference',
+        id: 'facebook:social_reference:long',
+        platform: 'facebook',
+        backend: plan.backend,
+        title: 'long search hit',
+        snippet: longSnippet,
+      },
+    ],
+    pagination: { supported: false, limit: request.limit, returned: 1, hasMore: false },
+    partial: false,
+    warnings: [],
+  }));
+  const result = await executeSocial(
+    { platform: 'facebook', action: 'search', query: 'x' },
+    optionsFor(harness, 'facebook'),
+  );
+  const northstar = (result.details as { northstar: { data: { entities: Array<{ snippet?: string }> } } }).northstar;
+  assert.equal(northstar.data.entities[0]?.snippet?.length, 4_096);
+});
+
 test('success carries a Pi-owned northstar envelope with canonical action', async () => {
   const harness = stubWorker('reddit', [{ backend: 'OpenCLI', authTier: 'anonymous', pagination: 'none' }], (plan, request) =>
     postPage(plan, request, 'Cookie post'),

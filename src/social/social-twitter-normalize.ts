@@ -33,7 +33,7 @@ export type TwitterNormalizeBackend = 'twitter-cli' | 'opencli-twitter';
 // twitter-cli --json emits arrays of tweet dicts, or a single user dict for
 // `user` (shapes per public-clis/twitter-cli serialization.py at v0.8.5).
 // OpenCLI `-f json` prints the command's raw row array (shapes per
-// jackwener/OpenCLI clis/twitter/*.js at v1.8.6).
+// jackwener/OpenCLI clis/twitter/*.js at v1.8.8).
 
 interface TwitterCliTweetRow {
   id: unknown;

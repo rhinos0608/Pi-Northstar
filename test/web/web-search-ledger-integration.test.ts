@@ -477,3 +477,77 @@ test('valid cancelled outcome cancels without a failure block', async () => {
   assert.equal(fetchCalls, 2);
   assert.equal(mcpCalls(client), 0);
 });
+
+test('searchLedgerOptions carries githubScope identity', () => {
+  assert.equal(
+    searchLedgerOptions({ query: 'mcp server', category: 'github', githubScope: 'code' }).githubScope,
+    'code',
+  );
+  assert.equal(searchLedgerOptions({ query: 'mcp server', category: 'github' }).githubScope, undefined);
+});
+
+test('public web_search github scope identity: repositories then code issues distinct backend calls', async () => {
+  const savedFetch = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.includes('/search/repositories')) {
+      return new Response(
+        JSON.stringify({ items: [{ full_name: 'owner/repo', html_url: 'https://github.com/owner/repo', description: 'demo' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('/search/code')) {
+      return new Response(
+        JSON.stringify({ items: [{ path: 'src/a.ts', repository: { full_name: 'owner/repo' }, html_url: 'https://github.com/owner/repo/blob/main/src/a.ts' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  }) as typeof globalThis.fetch;
+  const savedToken = process.env.GITHUB_TOKEN;
+  process.env.GITHUB_TOKEN = 'test-token-for-scope-identity';
+  const failingClient = {
+    async callTool() { throw new Error('SearchBackend must not be called for github routes'); },
+    async close() {},
+  } as unknown as SearchBackend;
+  try {
+    const ledger = new WebSearchLedger();
+    const execute = createWebSearchExecute(failingClient, { GITHUB_TOKEN: 'test-token-for-scope-identity' }, ledger);
+    await execute('scope-repos', { query: 'mcp server', category: 'github' }, undefined);
+    await execute('scope-code', { query: 'mcp server', category: 'github', githubScope: 'code' }, undefined);
+    assert.ok(seen.some((u) => u.includes('/search/repositories')), 'repository search must dispatch');
+    assert.ok(seen.some((u) => u.includes('/search/code')), 'code search must dispatch separately, not suppress');
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = savedToken;
+  }
+});
+
+test('public web_search omitted github scope coalesces with explicit repositories default', async () => {
+  const savedFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(
+      JSON.stringify({ items: [{ full_name: 'owner/repo', html_url: 'https://github.com/owner/repo', description: 'demo' }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof globalThis.fetch;
+  const failingClient = {
+    async callTool() { throw new Error('SearchBackend must not be called for github routes'); },
+    async close() {},
+  } as unknown as SearchBackend;
+  try {
+    const ledger = new WebSearchLedger();
+    const execute = createWebSearchExecute(failingClient, {}, ledger);
+    await execute('omit-1', { query: 'mcp server', category: 'github' }, undefined);
+    const second = await execute('omit-2', { query: 'mcp server', category: 'github', githubScope: 'repositories' }, undefined);
+    assert.equal((second.details as { ledger?: string }).ledger, 'suppressed', 'omitted vs explicit default must coalesce');
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});

@@ -439,7 +439,7 @@ function normalizeXhsCliPayload(request: SocialRequest, payload: unknown, backen
   return finishPage(state, request);
 }
 
-// ── opencli normalization (row shapes from verified 1.8.6 column lists) ──
+// ── opencli normalization (row shapes from verified 1.8.8 column lists) ──
 
 function noteIdFromUrl(url: string): string | undefined {
   try {
@@ -725,7 +725,9 @@ function finishPage(state: NormalizeState, request: SocialRequest): SocialPageV1
       supported: false,
       limit: request.limit,
       returned: valid.length,
-      hasMore: truncated,
+      // Local truncation proves incompleteness, not a usable continuation.
+      // Non-pageable backends must never advertise hasMore without a cursor.
+      hasMore: false,
     },
     partial: state.partial || valid.length < limited.length || truncated,
     warnings: finalWarnings,

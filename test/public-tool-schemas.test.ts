@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import Value from 'typebox/value';
-import { buildGithubParameters } from '../src/github/github.js';
 import { buildFetchRoute } from '../src/index.js';
 import { buildAgentParameters, buildBrowserParameters, buildDesktopParameters, buildGraphParameters, buildKgParameters, buildSocialParameters, buildWebSearchParameters } from '../src/public-tool-schemas.js';
 import { validateKgEnhance, validateKgNlp, validateKgSearch } from '../src/knowledge/knowledge-contract.js';
@@ -28,7 +27,8 @@ test('web_search schema keeps simple field bounds; cross-field rules stay runtim
   const schema = buildWebSearchParameters();
   assert.equal(Value.Check(schema, { query: 'a', limit: 20 }), true);
   assert.equal(Value.Check(schema, { query: 'a', limit: 30 }), true);
-  assert.equal(Value.Check(schema, { query: 'a', limit: 31 }), false);
+  assert.equal(Value.Check(schema, { query: 'a', limit: 50 }), true);
+  assert.equal(Value.Check(schema, { query: 'a', limit: 51 }), false);
   assert.equal(Value.Check(schema, { query: 'a', limit: 0 }), false);
   assert.equal(Value.Check(schema, { query: 'a', limit: 1.5 }), false);
   assert.equal(Value.Check(schema, { query: '' }), false);
@@ -42,6 +42,11 @@ test('web_search schema keeps simple field bounds; cross-field rules stay runtim
   assert.equal(Value.Check(schema, { query: 'a', category: 'research', source: 'arxiv', cursor: 'opaque' }), true);
   assert.equal(Value.Check(schema, { query: 'a', category: 'research', source: 'nope' }), false);
   assert.equal(Value.Check(schema, { query: 'a', category: 'research', cursor: '' }), false);
+  assert.equal(Value.Check(schema, { query: 'a', category: 'github' }), true);
+  assert.equal(Value.Check(schema, { query: 'a', category: 'github', githubScope: 'repositories' }), true);
+  assert.equal(Value.Check(schema, { query: 'trending', category: 'github', githubScope: 'trending' }), true);
+  assert.equal(Value.Check(schema, { query: 'a', category: 'github', githubScope: 'unknown' }), false);
+  assert.equal(Value.Check(schema, { query: 'a', githubScope: 'code' }), true);
 });
 
 test('agent schema has flat start and poll fields with no legacy aliases', () => {
@@ -188,9 +193,6 @@ test('browser semanticAction accepts closed locators/verbs with nth-index and fi
 });
 
 test('README tool examples validate against flat registered schemas (no drift)', () => {
-  const github = buildGithubParameters();
-  assert.equal(Value.Check(github, { action: 'releases', repository: 'owner/repo' }), true);
-  assert.equal(Value.Check(github, { request: { action: 'releases', repository: 'owner/repo' } }), false);
   const readQuery = buildFetchRoute({ url: 'https://example.com', query: 'pricing tiers' });
   assert.equal(readQuery.tool, 'fetch');
   const multiQuery = buildFetchRoute({ urls: ['https://example.com'], query: 'How does React concurrent rendering work?' });
@@ -233,6 +235,15 @@ test('browser flat schema keeps nested bounds; runtime owns action requiredness'
   assert.equal(Value.Check(schema, { action: 'navigate', url: 'https://example.com', bogus: 1 }), false);
   assert.equal(Value.Check(schema, { request: { action: 'navigate', url: 'https://example.com' } }), false);
   assert.equal(Value.Check(schema, { action: 'dance' }), false);
+});
+
+test('web_search schema cursor description covers research and github selector-bound cursors', () => {
+  const schema = buildWebSearchParameters();
+  const cursor = (schema as unknown as { properties: { cursor: { description?: string } } }).properties.cursor;
+  assert.match(cursor.description ?? '', /category:"research"/);
+  assert.match(cursor.description ?? '', /category:"github"/);
+  assert.match(cursor.description ?? '', /selector-bound/);
+  assert.match(cursor.description ?? '', /trending rejects cursors/);
 });
 
 test('web_search flat schema advertises filter fields while runtime owns research combinations', () => {

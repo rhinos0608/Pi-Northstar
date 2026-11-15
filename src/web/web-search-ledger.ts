@@ -35,6 +35,7 @@ export interface WebSearchLedgerOptions {
   knowledge?: Record<string, boolean>;
   category?: string;
   source?: string;
+  githubScope?: string;
 }
 
 export interface WebSearchLedgerConfig {
@@ -142,6 +143,10 @@ function canonicalOptions(options: WebSearchLedgerOptions | undefined): string {
     knowledge: knowledge ?? null,
     category: source.category ?? null,
     source: source.source ?? null,
+    // Omitted GitHub scope canonicalizes to the repositories default so
+    // omitted vs explicit-default share ledger identity; repositories vs
+    // code stay distinct backend calls.
+    githubScope: source.githubScope ?? (source.category === 'github' ? 'repositories' : null),
   });
 }
 

@@ -28,6 +28,12 @@ test("registry and CLI help expose same migrated grammar", async () => {
   );
 });
 
+test("live search help includes GitHub scope grammar", async () => {
+  const result = await runCommand(["search", "--help"], {});
+  assert.equal(result.ok, true);
+  assert.match((result.data as { usage: string }).usage, /--github-scope/);
+});
+
 test("CLI discovery and domain help independently reflect command registry entries", async () => {
   const commands = commandSurface();
   assert.deepEqual((await runCommand(["domains"], {})).data, [

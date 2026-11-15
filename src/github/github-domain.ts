@@ -6,9 +6,12 @@
 // alias mapping. Every list/get path normalizes to contract entities, validates
 // the page fail-closed, and returns a northstar envelope. No raw passthrough.
 //
-// Auth truthful: token reads GITHUB_TOKEN ?? GH_TOKEN; anonymous otherwise.
+// Auth truthful: token reads GITHUB_TOKEN then GH_TOKEN (blank-is-absent,
+// trimmed); anonymous otherwise.
 // HTTP errors never echo URL or body: 401→authentication_required,
-// 403/429→rate_limited, 404→not_found, else upstream_error.
+// 429→rate_limited, 403→rate_limited only with an exhausted-quota signal
+// (Retry-After or x-ratelimit-remaining 0) else upstream_error (permission),
+// 404→not_found, else upstream_error.
 // Trending scrape failures degrade to an empty page with a warning.
 
 import type { BackendCallResult } from '../backend.js';
@@ -40,6 +43,9 @@ import {
 const BACKEND = 'github-api';
 const API_BASE = 'https://api.github.com';
 const USER_AGENT = 'pi-northstar';
+/** Explicit supported REST API version, pinned per
+ * https://docs.github.com/en/rest/about-the-rest-api/api-versions. */
+const GITHUB_API_VERSION = '2022-11-28';
 const MULTI_FILE_MAX = 10;
 
 export interface GithubDomainOptions {
@@ -167,8 +173,13 @@ function labelNames(value: unknown): string[] | undefined {
 }
 
 export function githubToken(env: Record<string, string | undefined>): string | undefined {
-  const token = env.GITHUB_TOKEN ?? env.GH_TOKEN;
-  return token !== undefined && token.length > 0 ? token : undefined;
+  // Blank-is-absent (trimmed): an empty GITHUB_TOKEN must fall through to
+  // GH_TOKEN, matching the agent code-search capability gate (hasEnv trims).
+  // Returns the trimmed token; anonymous when neither names a token.
+  const primary = env.GITHUB_TOKEN?.trim();
+  if (primary !== undefined && primary.length > 0) return primary;
+  const fallback = env.GH_TOKEN?.trim();
+  return fallback !== undefined && fallback.length > 0 ? fallback : undefined;
 }
 
 interface Fetched {
@@ -180,6 +191,7 @@ function githubAuthHeaders(env: Record<string, string | undefined>): Record<stri
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': USER_AGENT,
+    'X-GitHub-Api-Version': GITHUB_API_VERSION,
   };
   const token = githubToken(env);
   if (token !== undefined) headers.Authorization = `Bearer ${token}`;
@@ -195,14 +207,72 @@ function throwForRateLimited(headers: Headers): never {
   });
 }
 
-function throwForGithubStatus(status: number, headers: Headers): never {
+/** True when response headers carry an exhausted-quota rate-limit signal:
+ * a Retry-After hint (secondary limits) or x-ratelimit-remaining: 0
+ * (primary limits). Header names only — never body content. */
+function isGithubRateLimitSignal(headers: Headers): boolean {
+  if (headers.get('retry-after') !== null) return true;
+  return (headers.get('x-ratelimit-remaining') ?? '').trim() === '0';
+}
+
+/** Known secondary-rate-limit phrase in GitHub REST error bodies
+ * (case-insensitive), per
+ * https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api. */
+const GITHUB_SECONDARY_RATE_LIMIT_PHRASE = 'exceeded a secondary rate limit';
+/** Bounded inconclusive-403 body probe cap (<= 8192 bytes). Only the JSON
+ * `message` field is inspected; the body is never echoed. */
+const GITHUB_403_BODY_MAX_BYTES = 8192;
+
+function isSecondaryRateLimitMessage(value: unknown): boolean {
+  return typeof value === 'string' && value.toLowerCase().includes(GITHUB_SECONDARY_RATE_LIMIT_PHRASE);
+}
+
+/** Bounded body probe for an inconclusive 403 (headers carry no
+ * exhausted-quota signal): reads at most GITHUB_403_BODY_MAX_BYTES through
+ * safeResponseText with the redacted backend label (never the URL) and
+ * inspects only the JSON `message` field for the known secondary-rate
+ * phrase. Malformed/oversize bodies return false (permission failure).
+ * Abort always propagates so cancellation is never swallowed into
+ * upstream_error. */
+async function isSecondaryRateLimitBody(response: Response, signal?: AbortSignal): Promise<boolean> {
+  let text: string;
+  try {
+    text = await safeResponseText(response, BACKEND, GITHUB_403_BODY_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    if (signal?.aborted) throw error;
+    return false;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text) as unknown;
+  } catch {
+    return false;
+  }
+  return isRecord(data) && isSecondaryRateLimitMessage(data.message);
+}
+
+async function throwForGithubStatus(status: number, headers: Headers, response: Response, signal?: AbortSignal): Promise<never> {
   // Plan E3 redirect reject: githubFetch uses manual redirects, so a 3xx
   // here means upstream tried to reroute us — never follow with credentials.
   if (isRedirectStatus(status)) {
     throw githubError('upstream_error', 'GitHub redirect rejected: credentials are never forwarded off the fixed host');
   }
   if (status === 401) throw githubError('authentication_required', 'GitHub authentication_required: invalid or missing token');
-  if (status === 403 || status === 429) throwForRateLimited(headers);
+  if (status === 429) throwForRateLimited(headers);
+  if (status === 403) {
+    // 403 is ambiguous upstream: primary/secondary rate limits arrive with
+    // an exhausted-quota signal (x-ratelimit-remaining 0 or a Retry-After
+    // hint per https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api),
+    // while permission denials carry remaining quota. Headers win; only an
+    // inconclusive 403 takes the bounded body probe, which maps a known
+    // secondary-rate `message` to rate_limited. Only the former maps
+    // to rate_limited; the latter is terminal upstream_error. Neither path
+    // echoes the upstream body.
+    if (isGithubRateLimitSignal(headers)) throwForRateLimited(headers);
+    if (await isSecondaryRateLimitBody(response, signal)) throwForRateLimited(headers);
+    throw githubError('upstream_error', 'GitHub upstream_error: request forbidden by upstream permissions');
+  }
   if (status === 404) throw githubError('not_found', 'GitHub not_found: resource does not exist');
   throw githubError('upstream_error', `GitHub upstream_error: request failed with status ${status}`);
 }
@@ -227,7 +297,7 @@ async function githubFetch(url: string, env: Record<string, string | undefined>,
     if (error instanceof Error && error.name === 'AbortError') throw error;
     throw githubError('upstream_error', 'GitHub request failed before any response was received');
   }
-  if (!response.ok) throwForGithubStatus(response.status, response.headers);
+  if (!response.ok) await throwForGithubStatus(response.status, response.headers, response, signal);
   // Redacted label instead of the URL: size-limit errors must not echo the URL.
   const text = await safeResponseText(response, BACKEND);
   return { data: parseGithubBody(text), link: response.headers.get('link') };
@@ -758,6 +828,44 @@ async function handleTree(request: GithubRequest, args: Record<string, unknown>,
   const owner = request.owner!;
   const repo = request.repo!;
   const ref = request.ref ?? 'HEAD';
+  // Recursive listing is a whole-tree operation: combining it with a
+  // subtree path would silently serve a shallow listing, so reject.
+  if (request.path !== undefined && args.recursive === true) {
+    throw githubError('invalid_request', 'recursive is not supported with a tree path: request the repo root or drop recursive');
+  }
+  // A requested subtree serves that directory, never the repo root: the
+  // contents endpoint lists one directory at the pinned ref.
+  if (request.path !== undefined) {
+    const path = request.path;
+    const url = new URL(`${repoUrl(owner, repo)}/contents/${path.split('/').map(encodeURIComponent).join('/')}`);
+    if (request.ref !== undefined) url.searchParams.set('ref', request.ref);
+    const { data } = await githubFetch(url.href, env, signal);
+    const rows = Array.isArray(data) ? data : [data];
+    const entries = rows.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const entryPath = stringField(entry, 'path') ?? stringField(entry, 'name');
+      if (entryPath === undefined) return [];
+      const row: { path: string; type?: string; sha?: string } = { path: entryPath };
+      const type = stringField(entry, 'type');
+      if (type !== undefined) row.type = type === 'file' ? 'blob' : type === 'dir' ? 'tree' : type === 'submodule' ? 'commit' : type;
+      const sha = stringField(entry, 'sha');
+      if (sha !== undefined && /^[0-9a-f]{7,40}$/i.test(sha)) row.sha = sha.toLowerCase();
+      return [row];
+    }).slice(0, request.limit);
+    const page = checkPage({
+      entities: [{
+        version: 1,
+        kind: 'tree',
+        id: `github:tree:${owner}/${repo}@${ref}:${path}`,
+        backend: BACKEND,
+        entries,
+      }],
+      pagination: { supported: false, limit: request.limit, returned: 1, hasMore: false },
+      partial: false,
+      warnings: [],
+    });
+    return { page, degraded: false };
+  }
   const url = new URL(`${repoUrl(owner, repo)}/git/trees/${encodeURIComponent(ref)}`);
   if (args.recursive === true) url.searchParams.set('recursive', '1');
   const { data } = await githubFetch(url.href, env, signal);
@@ -1075,7 +1183,15 @@ async function handlePulls(request: GithubRequest, args: Record<string, unknown>
   const owner = request.owner!;
   const repo = request.repo!;
   if (request.number !== undefined && isPullFilesRequest(args, request.action)) {
-    const { rows } = await fetchList(`${repoUrl(owner, repo)}/pulls/${request.number}/files`, env, signal, 'GitHub pull files response was not a list');
+    // Changed-file listing paginates like every other list (per_page from
+    // request.limit, cursor-pinned page). Single bounded page per call: no
+    // auto-walk, so the upstream 3000-file ceiling needs no extra cap here —
+    // hasMore stays truthful from the Link header via pagedListResult.
+    const pageNum = pageNumber(request);
+    const url = new URL(`${repoUrl(owner, repo)}/pulls/${request.number}/files`);
+    url.searchParams.set('per_page', String(request.limit));
+    url.searchParams.set('page', String(pageNum));
+    const { rows, link } = await fetchList(url.href, env, signal, 'GitHub pull files response was not a list');
     const entities = rows.flatMap((item): GithubEntityV1[] => {
       if (!isRecord(item)) return [];
       const path = stringField(item, 'filename');
@@ -1091,7 +1207,7 @@ async function handlePulls(request: GithubRequest, args: Record<string, unknown>
       if (patch !== undefined) entity.content = requireBoundedText(patch, 'pull patch');
       return [entity];
     }).slice(0, request.limit);
-    return singleEntityResult(request, entities);
+    return pagedListResult({ request, entities, link, pageNum });
   }
   if (request.number !== undefined) {
     const data = await fetchRecord(`${repoUrl(owner, repo)}/pulls/${request.number}`, env, signal, 'GitHub pull response was not an object');

@@ -132,7 +132,7 @@ test('validateSemanticActionRequest requires value for fill verb', () => {
 });
 
 test('validateSemanticActionRequest rejects verbs outside the CLI find action set', () => {
-  // agent-browser 0.37.1 find accepts only click, fill, check, hover, text
+  // agent-browser 0.38.1 find accepts only click, fill, check, hover, text
   // (verified: `find role foo <verb>` errors "Unknown action" without launching).
   for (const verb of ['type', 'select', 'uncheck']) {
     assert.throws(

@@ -47,14 +47,14 @@ These invariants are repository-wide:
 Northstar has intentionally separate authority surfaces:
 
 - **CLI:** broad command vocabulary. The current tree exposes 28 stateless command IDs plus the local/development stateful IDs `broker.serve`, `jobs.start`, `jobs.status`, `jobs.result`, and `jobs.cancel`.
-- **Pi native tools:** at most 9 model-facing tools, controlled by `PI_SEARCH_NATIVE_TOOLS`; unset/blank means zero.
+- **Pi native tools:** at most 9 model-facing tools (8 active), controlled by `PI_SEARCH_NATIVE_TOOLS`; unset/blank means zero.
 - **User slash commands:** setup/status/Chrome authorization flows that require operator intent and are not model tools.
 
 `src/capabilities.ts` owns the Pi tool vocabulary:
 
-`web_search`, `fetch`, `github`, `social`, `kg`, `graph`, `browser`, `desktop`, `agent`.
+`web_search`, `fetch`, `social`, `kg`, `graph`, `browser`, `desktop`, `agent`.
 
-`media` is CLI/internal acquisition, not a tenth public tool. CLI availability never implies model authority. A provider being configured never implies its Pi tool is exposed.
+`github` is CLI/internal acquisition (no public Pi tool); `media` is likewise CLI/internal acquisition, not a ninth/ninth-plus public tool. CLI availability never implies model authority. A provider being configured never implies its Pi tool is exposed.
 
 ## Ownership map
 
@@ -189,7 +189,7 @@ Protocol invariants:
 - the current producer advertises `structured-v1`; attach `outputSchema` only after that dialect is negotiated. `outputModes` containing `json` alone is not sufficient;
 - absent/older schema negotiation means text JSON plus client-side parsing and the owning domain validator; transport schema validation never replaces domain validation;
 - cancellation is explicit and bounded through `cancelAndSettle`; a settlement contract breach makes the runtime unhealthy rather than inventing success.
-- producer readiness is fail-closed on unverified Pi host versions and can be explicitly disabled with `PI_SUBAGENTS_RUNTIME_RPC_DISABLED=1`; the current `pi-subagents` public contract lists host `0.85.1` as verified.
+- producer readiness is fail-closed on unverified Pi host versions and can be explicitly disabled with `PI_SUBAGENTS_RUNTIME_RPC_DISABLED=1`; the current `pi-subagents` public contract lists hosts `0.85.1` and `0.87.1` as verified.
 - do not assume every producer/server-only bound must be copied into the consumer mirror. Sync client-relevant wire fields deliberately and test negotiation against the producer contract.
 
 Adaptive-agent steering resolves its exact leaf model through the unified operator selection (`PI_NORTHSTAR_MODEL` > `~/.pi-northstar/config.json`), with `PI_NORTHSTAR_LEAF_MODEL` retained only as the legacy last-resort fallback. Unified config defaults steering off until `/northstar agent on`; exact `PI_NORTHSTAR_AGENT_STEERING=0` still forces it off. `src/runtime/local-leaf-runtime.ts`, used by local broker jobs, is a separate same-user text-only runtime backed directly by the Pi AI model registry; `jobs start --model` remains an explicit per-job selection. Do not conflate the two runtimes or make one silently substitute for the other.

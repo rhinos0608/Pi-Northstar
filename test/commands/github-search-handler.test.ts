@@ -155,7 +155,22 @@ test('github.search auth and rate limits map without silent fallback', async () 
     assert.equal(command?.error.retryable, false);
   }
   try {
-    await withFetch(async () => jsonResponse({ message: 'limited' }, 403), () => executeGithubSearch({ query: 'alpha' }, ctx()));
+    await withFetch(async () => jsonResponse({ message: 'denied' }, 403), () => executeGithubSearch({ query: 'alpha' }, ctx()));
+    assert.fail('expected permission failure');
+  } catch (error) {
+    // Bare 403 carries no exhausted-quota signal, so it maps to a
+    // permission denial (upstream_error), not rate_limited.
+    const command = (error as CommandFailure).commandResult;
+    assert.equal(command?.outcome, 'failed');
+    assert.equal(command?.error.code, 'upstream_error');
+    assert.equal(command?.error.retryable, true);
+  }
+  try {
+    // Genuine exhausted-quota 403: x-ratelimit-remaining 0 stays rate_limited.
+    await withFetch(async () => new Response(JSON.stringify({ message: 'limited' }), {
+      status: 403,
+      headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' },
+    }), () => executeGithubSearch({ query: 'alpha' }, ctx()));
     assert.fail('expected rate limit');
   } catch (error) {
     const command = (error as CommandFailure).commandResult;
@@ -266,21 +281,13 @@ test('native github search routes through the handler, not raw dispatch', async 
   assert.equal(command.outcome, 'success');
 });
 
-test('Pi github search routes through the handler', async () => {
-  const { registerGitHubTool } = await import('../../src/github/github.js');
-  let execute!: (id: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
-  const pi = {
-    on: () => {},
-    registerTool: (def: { name: string; execute: typeof execute }) => {
-      if (def.name === 'github') execute = def.execute;
-    },
-    registerCommand: () => {},
-  };
-  registerGitHubTool(pi as never, { callTool: async () => ({}), close: async () => {} } as never, {});
+test('no public github tool; web_search category github serves search', async () => {
+  const { commandHandler } = await import('../../src/commands/command-registry.js');
+  const { GITHUB_COMMAND_IDS } = await import('../../src/github/github-contract.js');
+  assert.equal(GITHUB_COMMAND_IDS.search, 'github.search');
   const outcome = await withFetch(async () => jsonResponse(CODE_ITEMS), () =>
-    execute('id', { action: 'search', query: 'alpha', limit: 3 }));
-  const wrapped = (outcome as { details: { details: Record<string, unknown> } }).details;
-  const command = wrapped.details.northstarCommand as { commandId: string; outcome: string };
+    commandHandler('github.search').execute({ action: 'search', query: 'alpha', limit: 3 }, ctx()));
+  const command = ((outcome as { details: Record<string, unknown> }).details as Record<string, unknown>).northstarCommand as { commandId: string; outcome: string };
   assert.equal(command.commandId, 'github.search');
   assert.equal(command.outcome, 'success');
 });

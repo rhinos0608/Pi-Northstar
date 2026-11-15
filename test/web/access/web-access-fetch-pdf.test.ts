@@ -225,15 +225,15 @@ describe('web-access pdf: bounded local extraction, page citations, no OCR/cloud
   });
 
   it('removes external abort listeners after successful extraction', async () => {
-    const { getEventListeners } = await import('node:events');
+    const { EventEmitter } = await import('node:events');
     const { extractWebAccessPdfText } = await import('../../../src/web/access/web-access-pdf.js');
     const controller = new AbortController();
-    const before = getEventListeners(controller.signal, 'abort').length;
+    const before = EventEmitter.getEventListeners(controller.signal, 'abort').length;
     await extractWebAccessPdfText(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
       extractor: async () => ({ totalPages: 1, pages: ['ok'] }),
       signal: controller.signal,
     });
-    assert.equal(getEventListeners(controller.signal, 'abort').length, before);
+    assert.equal(EventEmitter.getEventListeners(controller.signal, 'abort').length, before);
   });
 
   it('isPdfUrl infers format internally from path or content type', async () => {

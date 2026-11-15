@@ -237,9 +237,9 @@ test('gh absent uses git with an informational notice, page not partial', async 
   assert.ok(!outcome.warnings.join(' ').includes('REST-only'), 'clone-served page must not claim REST-only');
   assert.ok(calls.some((call) => call.command === 'git'));
   const worker = createGithubCloneWorker({ runProcess: successRunner([]) });
-  const [plan] = await worker.plans(repoRequest(), {});
+  const [plan] = await worker.plans(treeRequest(), {});
   assert.ok(plan);
-  const page = worker.normalize(repoRequest(), plan, outcome.payload);
+  const page = worker.normalize(treeRequest(), plan, outcome.payload);
   assert.equal(page.partial, false);
 });
 
@@ -382,10 +382,15 @@ function repoRequest(): GithubRequest {
   return { action: 'repo', limit: 20, owner: 'octo', repo: 'kit' };
 }
 
-test('worker seam declares clone plans for repo/tree only', async () => {
+function treeRequest(): GithubRequest {
+  return { action: 'tree', limit: 20, owner: 'octo', repo: 'kit' };
+}
+
+test('worker seam declares clone plans for tree only (repo stays REST)', async () => {
   const worker = createGithubCloneWorker({ runProcess: successRunner([]) });
   assert.deepEqual(worker.backends, ['github-clone']);
-  const plans = await worker.plans(repoRequest(), {});
+  assert.deepEqual(await worker.plans(repoRequest(), {}), []);
+  const plans = await worker.plans(treeRequest(), {});
   assert.equal(plans.length, 1);
   assert.equal(plans[0]?.backend, 'github-clone');
   assert.equal(plans[0]?.pagination, 'unsupported');
@@ -396,16 +401,16 @@ test('worker seam declares clone plans for repo/tree only', async () => {
 test('worker normalize builds a tree page, rejects foreign backends', async () => {
   const calls: RecordedCall[] = [];
   const worker = createGithubCloneWorker({ runProcess: successRunner(calls) });
-  const [plan] = await worker.plans(repoRequest(), {});
+  const [plan] = await worker.plans(treeRequest(), {});
   assert.ok(plan);
   const payload = (await plan.execute()) as Parameters<typeof worker.normalize>[2];
-  const page = worker.normalize(repoRequest(), plan, payload);
+  const page = worker.normalize(treeRequest(), plan, payload);
   assert.equal(page.entities.length, 1);
   assert.equal(page.entities[0]?.kind, 'tree');
   assert.ok((page.entities[0]?.id as string).includes('octo/kit'));
   assert.throws(
     () =>
-      worker.normalize(repoRequest(), { ...plan, backend: 'github-api' }, payload),
+      worker.normalize(treeRequest(), { ...plan, backend: 'github-api' }, payload),
     (error: unknown) => error instanceof SocialError && error.code === 'invalid_request',
   );
 });

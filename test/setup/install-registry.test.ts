@@ -94,7 +94,7 @@ test('installAllowed defaults to enabled', () => {
   assert.equal(installAllowed({ PI_SEARCH_ALLOW_INSTALL: 'off' }), false);
 });
 
-test('installer pins verified CLI versions (opencli 1.8.6, twitter-cli 0.8.5)', { skip: requiresPosixInstallShim }, async () => {
+test('installer pins verified CLI versions (opencli 1.8.8, twitter-cli 0.8.5)', { skip: requiresPosixInstallShim }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-extension-search-installer-pinned-'));
   try {
     // PATH offers only pipx (exit 0): twitter-cli installs via pipx with a
@@ -115,17 +115,17 @@ test('installer pins verified CLI versions (opencli 1.8.6, twitter-cli 0.8.5)', 
   }
 });
 
-test('installer pins opencli npm spec to verified 1.8.6', { skip: requiresPosixInstallShim }, async () => {
+test('installer pins opencli npm spec to verified 1.8.8', { skip: requiresPosixInstallShim }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-extension-search-installer-opencli-'));
   try {
     const npm = join(dir, 'npm');
-    await writeFile(npm, plantingScript(dir, 'opencli', '1.8.6'));
+    await writeFile(npm, plantingScript(dir, 'opencli', '1.8.8'));
     await chmod(npm, 0o700);
 
     const result = await runSetupInstall('install_channels', { PATH: dir }, ['facebook']);
     const opencli = result.installers.find((installer) => installer.id === 'opencli');
     assert.equal(opencli?.status, 'installed');
-    assert.deepEqual(opencli?.command, ['npm', 'install', '-g', '@jackwener/opencli@1.8.6']);
+    assert.deepEqual(opencli?.command, ['npm', 'install', '-g', '@jackwener/opencli@1.8.8']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -166,17 +166,17 @@ test('installer pins xhs-cli to verified 0.1.4 with post-install verification', 
   }
 });
 
-test('installer pins mcporter npm spec to 0.13.12 with post-install verification', { skip: requiresPosixInstallShim }, async () => {
+test('installer pins mcporter npm spec to 0.14.1 with post-install verification', { skip: requiresPosixInstallShim }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-extension-search-installer-mcporter-'));
   try {
-    await writeFile(join(dir, 'npm'), plantingScript(dir, 'mcporter', '0.13.12'));
+    await writeFile(join(dir, 'npm'), plantingScript(dir, 'mcporter', '0.14.1'));
     await chmod(join(dir, 'npm'), 0o700);
 
     const result = await runSetupInstall('install_channels', { PATH: dir }, ['search']);
     const mcporter = result.installers.find((installer) => installer.id === 'mcporter');
     assert.equal(mcporter?.status, 'installed');
-    assert.deepEqual(mcporter?.command, ['npm', 'install', '-g', 'mcporter@0.13.12']);
-    assert.match(mcporter?.message ?? '', /Verified mcporter 0\.13\.12/);
+    assert.deepEqual(mcporter?.command, ['npm', 'install', '-g', 'mcporter@0.14.1']);
+    assert.match(mcporter?.message ?? '', /Verified mcporter 0\.14\.1/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -695,7 +695,9 @@ test('e2e github code → file read → evidence', async () => {
       },
     });
   };
-  const snapshot = snapshotForJob({});
+  // Code search requires authentication; the e2e exercises the
+  // code→file→evidence flow with a token-bearing snapshot.
+  const snapshot = snapshotForJob({ GITHUB_TOKEN: 'test-token' });
   const state = createAgentState({ goal: 'Acme Pro pricing config' });
   const tools = webTools({ github });
   const r1 = await gatherExecutor([{ kind: 'github_search', scope: 'code', query: 'pricing config', repoHint: 'acme/pro' }], 1, {

@@ -274,7 +274,7 @@ export function validateWaitMs(value: unknown): number {
 // ── Semantic action types (Component 9) ──
 
 export type SemanticLocator = 'role' | 'text' | 'label' | 'placeholder' | 'alt' | 'title' | 'testid' | 'first' | 'last' | 'nth';
-// find action set verified against agent-browser 0.37.1 (`find --help`):
+// find action set verified against agent-browser 0.38.1 (`find --help`):
 // click, fill, check, hover, text. Anything else fails at the CLI with
 // "Unknown action", so reject it here with a nameable validation error.
 export type SemanticVerb = 'click' | 'fill' | 'check' | 'hover' | 'text';

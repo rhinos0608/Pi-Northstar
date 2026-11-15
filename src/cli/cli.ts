@@ -1719,7 +1719,7 @@ async function searchCommandResult(
   const skill = domainSkill("search.web");
   const usage =
     skill?.cliHelp ??
-    "northstar search QUERY [--limit N] [--include-content] [--recency RECENCY] [--domains D1,D2] [--year-from YEAR] [--json|--agent]";
+    "northstar search QUERY [--limit N] [--include-content] [--recency RECENCY] [--category CATEGORY] [--github-scope repositories|code|trending] [--domains D1,D2] [--year-from YEAR] [--cursor CURSOR] [--json|--agent]";
   if (args[0] === "--help" || args[0] === "-h" || args.length === 0) {
     return {
       ok: true,
@@ -1778,6 +1778,14 @@ async function searchCommandResult(
       i++;
       if (arg === "--recency") requestArgs.recency = val;
       else if (arg === "--category") requestArgs.category = val;
+    } else if (arg === "--github-scope") {
+      if (seen.has(arg))
+        return errorResult("invalid_usage", `Duplicate flag: ${arg}`);
+      seen.add(arg);
+      const val = parseValue(arg, i);
+      if (typeof val !== "string") return val;
+      i++;
+      requestArgs.githubScope = val;
     } else if (arg === "--domains") {
       if (seen.has(arg))
         return errorResult("invalid_usage", `Duplicate flag: ${arg}`);
@@ -1789,6 +1797,14 @@ async function searchCommandResult(
         .split(",")
         .map((d) => d.trim())
         .filter(Boolean);
+    } else if (arg === "--cursor") {
+      if (seen.has(arg))
+        return errorResult("invalid_usage", `Duplicate flag: ${arg}`);
+      seen.add(arg);
+      const val = parseValue(arg, i);
+      if (typeof val !== "string") return val;
+      i++;
+      requestArgs.cursor = val;
     } else if (arg === "--limit" || arg === "--year-from") {
       if (seen.has(arg))
         return errorResult("invalid_usage", `Duplicate flag: ${arg}`);

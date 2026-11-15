@@ -21,7 +21,7 @@ dispatch and is never substituted.
 requires `--action`. Remaining selectors narrow the request: `--post-id`,
 `--comment-id`, `--user`, `--community`, `--topic`, `--url`, `--feed-variant`,
 `--sort`, `--time-range`, and `--include-replies`. A canonical URL can supply
-selectors the flags omit; unrecognized URL shapes fail before dispatch.
+selectors the flags omit; unrecognized URL shapes fail before dispatch. Relational and account-state URLs (followers, feeds, and user/account relationships) remain social reads; fetch specialization does not reinterpret them. Canonical post, thread, community, and profile URLs map to read-only fetch actions. Facebook groups likewise remain social-domain reads rather than a fetch specialization.
 
 `--limit` is an integer starting at 1 with no CLI-side ceiling; the contract
 rejects out-of-range values instead of clamping, and an omitted limit uses the

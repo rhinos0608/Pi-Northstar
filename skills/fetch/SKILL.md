@@ -21,7 +21,7 @@ northstar fetch URL [--mode readable|raw|answer] [--prompt QUESTION] [--query QU
 - `--site-map`: Discovers same-origin URLs from sitemap.
 - `--max-pages N`: Integer 1..25 bounding sitemap discovery pages.
 
-Specialized readers are automatically selected before the standard readable page path. PDF, GitHub, media, and RSS/Atom keep their evidence class; matching direct image URLs are separately sniffed before plain-page fallback. Authenticated hosts matching configured cookie profiles bypass external processing and require HTTPS with same-origin redirects.
+Specialized readers are automatically selected before the standard readable page path. PDF, GitHub, media, and RSS/Atom keep their evidence class; matching direct image URLs are separately sniffed before plain-page fallback. In queryless readable mode, deterministic GitHub and social URL shapes select their native specialization; ordinary page fallback is retained only for unmapped or ambiguous shapes. Social profile URLs are included. Relational/account-state URLs remain social-domain reads rather than generic page specialization. Authenticated hosts matching configured cookie profiles bypass external processing and require HTTPS with same-origin redirects.
 
 ### Retrieval ladder (cost order)
 

@@ -53,6 +53,11 @@ export interface EffectiveCapabilitiesSnapshot {
   kg: EffectiveCapability;
   graph: EffectiveCapability;
   github: EffectiveCapability;
+  /** Auth-aware code-search admission: the search/code endpoint requires
+   *  authentication, while repo/tree/issue/repo search stay keyless under
+   *  `github`. Anonymous snapshots mark this unavailable; the gather gate
+   *  degrades code scope to web without touching keyless scopes. */
+  githubCodeSearch: EffectiveCapability;
   /** Wave 9 (D4) additive: executor-supported specialist lanes, copied from
    *  EXECUTOR_SUPPORTED_SPECIALIST_LANES in agent-gather.ts (the single
    *  source of truth). Planner/policy consumers read usable flags, which are
@@ -89,7 +94,7 @@ export type GatherActionLike =
   | { kind: 'research_search' }
   | { kind: 'media_video'; platform: 'youtube' | 'bilibili' }
   | { kind: 'social'; platform?: string }
-  | { kind: 'github' }
+  | { kind: 'github'; scope?: string }
   | { kind: 'kg' }
   | { kind: 'graph' };
 
@@ -349,6 +354,23 @@ function buildCapabilities(env: Record<string, string | undefined>, cli: CliMap)
       'always available; hardened clone stack, token optional for public data',
       'github-api',
     ),
+    githubCodeSearch: hasEnv(env, 'GITHUB_TOKEN') || hasEnv(env, 'GH_TOKEN')
+      ? cap(
+        'github.search',
+        'github',
+        true,
+        'full',
+        'GITHUB_TOKEN present; code search admitted',
+        'github-api',
+      )
+      : cap(
+        'github.search',
+        'github',
+        false,
+        'unavailable',
+        'code search requires authentication (GITHUB_TOKEN or GH_TOKEN); repo/tree/issues/repo search remain keyless',
+        'github-api',
+      ),
     executorSupportedLanes: [...EXECUTOR_SUPPORTED_SPECIALIST_LANES],
   };
 }
@@ -441,8 +463,17 @@ export function gatherActionAdmissibility(
     case 'web_search':
     case 'fetch':
     case 'research_search':
-    case 'github':
       return { allowed: true };
+    case 'github': {
+      // Auth-aware code-search admission: the search/code endpoint requires
+      // authentication, so anonymous code scope degrades to web. All other
+      // scopes stay keyless-usable under the coarse github capability.
+      if (action.scope === 'code') {
+        if (!snapshot.githubCodeSearch.usable) return deny(snapshot.githubCodeSearch, 'github code search');
+        return allowDegraded(snapshot.githubCodeSearch, 'github code search');
+      }
+      return { allowed: true };
+    }
     case 'media_video': {
       const entry = action.platform === 'youtube' ? snapshot.video.youtube : snapshot.video.bilibili;
       if (!entry.usable) return deny(entry, `video.${action.platform}`);

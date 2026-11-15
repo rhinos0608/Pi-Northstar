@@ -5,6 +5,8 @@ description: Canonical CLI contract for GitHub repository, file, tree, trending,
 
 # GitHub domain
 
+No public Pi `github` tool exists. Pi callers use `web_search` category `"github"` or `fetch`; this skill is the CLI contract.
+
 ## Commands
 
 ```text

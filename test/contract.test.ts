@@ -11,7 +11,7 @@ const DIFFBOT_TOOL_NAMES = [
 ] as const;
 
 const CONFIGURED_TOOL_NAMES = [
-  'web_search', 'fetch', 'github', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent',
+  'web_search', 'fetch', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent',
 ] as const;
 
 const EXPECTED_COMMAND_NAMES = [
@@ -24,6 +24,7 @@ const EXPECTED_COMMAND_NAMES = [
 ] as const;
 
 const DISALLOWED_TOOL_NAMES = [
+  'github',
   'reach_status',
   'reach_setup',
   'browse',
@@ -129,19 +130,19 @@ test('extension registers browser and desktop when configured', async () => {
   assert.deepEqual([...commands].sort(), [...EXPECTED_COMMAND_NAMES].sort());
 });
 
-test('native tool allowlist rejects malformed, duplicate, legacy, and internal names', () => {
+test('native tool allowlist rejects malformed, duplicate, legacy, internal, and retired names', () => {
   assert.deepEqual(parsePublicToolAllowlist({}), []);
   assert.deepEqual(parsePublicToolAllowlist({ [PUBLIC_TOOL_ALLOWLIST_ENV_VAR]: 'web_search,fetch' }), ['web_search', 'fetch']);
-  for (const value of ['web_search,', 'web_search,fetch ', 'web_search,web_search', 'browse', 'internal-acquisition', 'web-search']) {
+  for (const value of ['web_search,', 'web_search,fetch ', 'web_search,web_search', 'browse', 'internal-acquisition', 'web-search', 'github', 'web_search,github']) {
     assert.throws(() => parsePublicToolAllowlist({ [PUBLIC_TOOL_ALLOWLIST_ENV_VAR]: value }), /PI_SEARCH_NATIVE_TOOLS/);
   }
 });
 
-test('public surface stays within the nine-tool budget', async () => {
-  assert.equal(MAX_PUBLIC_TOOLS, 9, 'surface budget is nine tools');
-  assert.equal(CONFIGURED_TOOL_NAMES.length, 9, 'full configured surface is exactly nine tools');
+test('public surface stays within the nine-tool budget (eight active)', async () => {
+  assert.equal(MAX_PUBLIC_TOOLS, 9, 'surface budget ceiling is nine tools');
+  assert.equal(CONFIGURED_TOOL_NAMES.length, 8, 'full configured surface is exactly eight tools');
   assertPublicToolBudget(CONFIGURED_TOOL_NAMES);
-  assert.throws(() => assertPublicToolBudget([...CONFIGURED_TOOL_NAMES, 'tenth']), /budget exceeded/);
+  assert.throws(() => assertPublicToolBudget([...CONFIGURED_TOOL_NAMES, 'ninth', 'tenth']), /budget exceeded/);
   const { tools } = await captureRegistration({
     PI_SEARCH_DESKTOP_AUTOMATION: '1',
     DIFFBOT_TOKEN: 'test-token-for-contract-tests',

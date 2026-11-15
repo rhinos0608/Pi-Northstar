@@ -46,7 +46,7 @@ After package installation, the same surface is available as `northstar` (and `p
   social · media · KG/graph       state/authority checks
 ```
 
-`media` and multimodal acquisition are intentionally not extra model-facing tools. Media is CLI/internal acquisition; vision lives behind explicit destination opt-ins. This keeps the model grammar small while the CLI can grow by nouns and verbs.
+`media` and GitHub acquisition are intentionally not extra model-facing tools. GitHub stays reachable via CLI, `web_search` category `github`, fetch, and the research agent lane; media is CLI/internal acquisition; vision lives behind explicit destination opt-ins. This keeps the model grammar small while the CLI can grow by nouns and verbs.
 
 ## CLI map
 
@@ -81,10 +81,10 @@ Credentials and Pi tool exposure are separate controls. A configured provider do
 PI_SEARCH_NATIVE_TOOLS=""
 
 # Small profile
-PI_SEARCH_NATIVE_TOOLS="web_search,fetch,github"
+PI_SEARCH_NATIVE_TOOLS="web_search,fetch"
 
 # Maximum current profile
-PI_SEARCH_NATIVE_TOOLS="web_search,fetch,github,social,kg,graph,browser,desktop,agent"
+PI_SEARCH_NATIVE_TOOLS="web_search,fetch,social,kg,graph,browser,desktop,agent"
 ```
 
 `PI_SEARCH_NATIVE_TOOLS` accepts exact canonical names only. Unknown, duplicate, legacy, internal, or malformed entries fail at startup. CLI commands remain available independently.

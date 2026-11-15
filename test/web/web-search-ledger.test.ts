@@ -411,3 +411,29 @@ describe('web-search-ledger: bounds and safe storage', () => {
     assert.equal(ledger.begin(['clock query'], { limit: 8 }).status, 'run');
   });
 });
+
+describe('web-search-ledger: githubScope identity', () => {
+  it('same query category github repositories then code runs (distinct backend calls)', () => {
+    const { ledger } = ledgerAt(50_000_000);
+    const first = ledger.begin(['mcp server'], { category: 'github', githubScope: 'repositories' });
+    if (first.status !== 'run') throw new Error('expected run');
+    ledger.completeSuccess(first.key);
+    assert.equal(
+      ledger.begin(['mcp server'], { category: 'github', githubScope: 'code' }).status,
+      'run',
+      'repositories then code must not suppress',
+    );
+  });
+
+  it('omitted github scope coalesces with explicit repositories default', () => {
+    const { ledger } = ledgerAt(51_000_000);
+    const first = ledger.begin(['mcp server'], { category: 'github' });
+    if (first.status !== 'run') throw new Error('expected run');
+    ledger.completeSuccess(first.key);
+    assert.equal(
+      ledger.begin(['mcp server'], { category: 'github', githubScope: 'repositories' }).status,
+      'suppressed',
+      'omitted scope must canonicalize to repositories',
+    );
+  });
+});

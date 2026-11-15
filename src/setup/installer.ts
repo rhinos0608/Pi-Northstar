@@ -55,13 +55,13 @@ const RDT_GIT_SOURCE = 'git+https://github.com/public-clis/rdt-cli.git@5e4fb3720
 // registry (social-opencli.ts OPENCLI_VERSION, social-twitter.ts 0.8.5,
 // social-reddit.ts 0.4.2, social-xiaohongshu.ts 0.1.4). UNVERIFIED pins are
 // latest-at-pin-time with no in-code verified version; bump deliberately.
-const EXPECTED_OPENCLI_VERSION = '1.8.6';
+const EXPECTED_OPENCLI_VERSION = '1.8.8';
 const EXPECTED_TWITTER_CLI_VERSION = '0.8.5';
 const EXPECTED_RDT_CLI_VERSION = '0.4.2';
 const EXPECTED_XHS_CLI_VERSION = '0.1.4';
 const EXPECTED_BILI_CLI_VERSION = '0.6.2'; // UNVERIFIED: no in-code verified version.
 const EXPECTED_YT_DLP_VERSION = '2026.8.19'; // UNVERIFIED: legacy probe only, media.ts never routes here.
-const EXPECTED_MCPORTER_VERSION = '0.13.12'; // npm mcporter (was `mcpporter`: 404 on npm/pip/brew, suspected typo).
+const EXPECTED_MCPORTER_VERSION = '0.14.1'; // npm mcporter (was `mcpporter`: 404 on npm/pip/brew, suspected typo).
 
 const installers: InstallerDefinition[] = [
   {
@@ -98,7 +98,7 @@ const installers: InstallerDefinition[] = [
     channels: ['twitter', 'reddit', 'xiaohongshu', 'facebook', 'instagram', 'bilibili'],
     binaries: ['opencli'],
     // Pinned to the verified version declared in social-opencli.ts (OPENCLI_VERSION).
-    commands: [{ command: 'npm', args: ['install', '-g', '@jackwener/opencli@1.8.6'] }],
+    commands: [{ command: 'npm', args: ['install', '-g', '@jackwener/opencli@1.8.8'] }],
     expectedVersion: EXPECTED_OPENCLI_VERSION,
   },
   {
@@ -149,7 +149,7 @@ const installers: InstallerDefinition[] = [
     binaries: ['mcporter'],
     core: true,
     // Was `mcpporter`: unresolvable on npm/pip/brew (suspected typo for npm `mcporter`).
-    commands: [{ command: 'npm', args: ['install', '-g', 'mcporter@0.13.12'] }],
+    commands: [{ command: 'npm', args: ['install', '-g', 'mcporter@0.14.1'] }],
     expectedVersion: EXPECTED_MCPORTER_VERSION,
   },
 ];

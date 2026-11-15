@@ -72,8 +72,8 @@ interface NativeToolOptions extends WebToolOptions {
   fetchPageText?: (url: string, signal?: AbortSignal) => Promise<string>;
 }
 
-export { GITHUB_COMMAND_IDS } from './github/github.js';
-import { GITHUB_COMMAND_IDS } from './github/github.js';
+export { GITHUB_COMMAND_IDS } from './github/github-contract.js';
+import { GITHUB_COMMAND_IDS } from './github/github-contract.js';
 
 const RESEARCH_COMMANDS: Readonly<Record<string, string>> = {
   academic: 'research.search', search: 'research.search', paper: 'research.paper', citations: 'research.citations',

@@ -688,10 +688,13 @@ export interface GithubCloneOutcome {
 }
 
 function resolveCloneToken(deps: GithubCloneDependencies): string | undefined {
-  if (deps.token !== undefined && deps.token.length > 0) return deps.token;
+  const explicit = deps.token?.trim();
+  if (explicit) return explicit;
   const env = deps.parentEnv ?? process.env;
-  const token = env.GITHUB_TOKEN ?? env.GH_TOKEN;
-  return token !== undefined && token.length > 0 ? token : undefined;
+  const primary = env.GITHUB_TOKEN?.trim();
+  if (primary) return primary;
+  const fallback = env.GH_TOKEN?.trim();
+  return fallback || undefined;
 }
 
 function isMissingBinary(error: unknown): boolean {
@@ -856,16 +859,24 @@ export function normalizeGithubClonePayload(
   const repo = request.repo ?? payload.repo;
   const ref = request.ref ?? payload.ref;
   const maxTreeEntries = resolveGithubClonePolicy(policy).maxTreeEntries;
-  const entries = [
+  // Public limit cap (50) is the admission bound: never emit more entries
+  // than the validated request limit, even when the clone ceiling is higher.
+  const limit = Math.min(request.limit, maxTreeEntries);
+  const subpath = request.action === 'tree' ? request.path : undefined;
+  const all = [
     ...payload.files.map((file) => ({ path: file.path, type: 'blob' as const })),
     ...payload.metadataOnly.map((path) => ({ path, type: 'blob' as const })),
-  ].slice(0, maxTreeEntries);
+  ];
+  // A directory URL serves its requested subtree, never the repo root.
+  const scoped =
+    subpath === undefined ? all : all.filter((entry) => entry.path === subpath || entry.path.startsWith(`${subpath}/`));
+  const entries = scoped.slice(0, limit);
   return checkClonePage({
     entities: [
       {
         version: 1,
         kind: 'tree',
-        id: `github:tree:${owner}/${repo}@${ref}`,
+        id: subpath === undefined ? `github:tree:${owner}/${repo}@${ref}` : `github:tree:${owner}/${repo}@${ref}:${subpath}`,
         backend: GITHUB_CLONE_BACKEND,
         entries,
       } as GithubEntityV1,
@@ -878,12 +889,14 @@ export function normalizeGithubClonePayload(
   });
 }
 
+/** Clone payloads expose tree data, never canonical repo metadata (which
+ * needs the REST repo entity plus optional README): only tree is served. */
 function cloneSupportedAction(action: string): boolean {
-  return action === 'repo' || action === 'tree';
+  return action === 'tree';
 }
 
 /**
- * Clone-first worker for repo/tree actions behind the GithubWorker seam.
+ * Clone-first worker for tree actions behind the GithubWorker seam.
  * Domain routing (E3, other owner) decides clone-first vs REST-first; this
  * worker only declares clone plans and normalizes clone payloads.
  */

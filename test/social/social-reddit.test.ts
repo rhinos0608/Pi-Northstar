@@ -758,6 +758,24 @@ test('rdt listing exposes a cursor bound to rdt-cli', async () => {
   assert.equal(decoded.state.after, 't3_rdt00001');
 });
 
+test('Reddit more-comment placeholders are reported as unexpanded, not malformed rows', async () => {
+  const worker = createRedditWorker({ env: { REDDIT_COOKIE: 'session=fixture' } });
+  const request = req({ platform: 'reddit', action: 'get_comments', postId: 'abc123', limit: 5 });
+  const plan = firstPlan(await worker.plans(request, {}));
+  const payload = [
+    rawListing([t3Row()]),
+    rawListing([
+      t1Row(),
+      { kind: 'more', data: { id: 'more-comments', count: 3, children: ['a', 'b', 'c'] } },
+    ]),
+  ];
+  const result = pageOk(worker.normalize(request, plan, payload));
+  assert.equal(result.entities.length, 1);
+  assert.equal(result.partial, true);
+  assert.ok(result.warnings.some((warning) => warning.includes('unexpanded Reddit comments')));
+  assert.equal(result.warnings.some((warning) => warning.includes('malformed comment row')), false);
+});
+
 test('get_post returns exactly one post; get_thread is post + comments in source order', async () => {
   const worker = createRedditWorker({ env: {}, runCli: async () => rdtReadFixture() });
   const postRequest = req({ platform: 'reddit', action: 'get_post', postId: 'abc123', limit: 5 });

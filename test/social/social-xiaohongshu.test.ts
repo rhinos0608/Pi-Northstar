@@ -117,7 +117,7 @@ test('every advertised xiaohongshu action has at least one verified backend oper
 });
 
 test('capabilities carry verified versions and commands', () => {
-  assert.equal(OPENCLI_XIAOHONGSHU_CAPABILITY.verifiedVersion, '1.8.6');
+  assert.equal(OPENCLI_XIAOHONGSHU_CAPABILITY.verifiedVersion, '1.8.8');
   assert.equal(OPENCLI_XIAOHONGSHU_CAPABILITY.command, 'opencli');
   assert.equal(XHS_CLI_CAPABILITY.verifiedVersion, '0.1.4');
   assert.equal(XHS_CLI_CAPABILITY.command, 'xhs');
@@ -205,7 +205,7 @@ test('unadvertised actions are rejected before dispatch, at both layers', async 
 
 // ── Closed argv mappings ──
 
-test('opencli argv matches the verified 1.8.6 command shapes and always uses -f json', () => {
+test('opencli argv matches the verified 1.8.8 command shapes and always uses -f json', () => {
   const search = request({ action: 'search', query: '咖啡' });
   const post = request({ action: 'get_post', postId: 'a'.repeat(24) });
   const comments = request({ action: 'get_comments', postId: 'a'.repeat(24) });
@@ -766,7 +766,7 @@ test('xhs-cli empty listings return a valid success page with zero entities', ()
   assert.ok(validateSocialPage(page).ok);
 });
 
-test('xhs-cli results are sliced to the request limit with a truncation warning', () => {
+test('xhs-cli local truncation is partial but never advertises an unusable continuation', () => {
   const payload = [
     { id: 'c'.repeat(24), note_card: { display_title: 'note a' } },
     { id: 'd'.repeat(24), note_card: { display_title: 'note b' } },
@@ -775,8 +775,11 @@ test('xhs-cli results are sliced to the request limit with a truncation warning'
   const page = xhsNormalize('get_feed', payload, { limit: 2 });
   assert.equal(page.entities.length, 2);
   assert.ok(page.warnings.some((warning) => warning.includes('truncated')));
-  assert.equal(page.pagination.hasMore, true);
+  assert.equal(page.pagination.supported, false);
+  assert.equal(page.pagination.hasMore, false);
+  assert.equal(page.pagination.nextCursor, undefined);
   assert.equal(page.partial, true);
+  assert.equal(validateSocialPage(page).ok, true);
 });
 
 test('xhs-cli get_post keeps the post when comment entities are also present', () => {

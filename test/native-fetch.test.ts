@@ -29,9 +29,57 @@ test('native-fetch: parseGithubFetchUrl maps repo/blob/tree, declines rest', asy
   assert.deepEqual(parseGithubFetchUrl('https://github.com/o/r/tree/main/docs'), {
     action: 'tree', owner: 'o', repo: 'r', path: 'docs', ref: 'main',
   });
+  assert.deepEqual(parseGithubFetchUrl('https://github.com/o/r/tree/main'), {
+    action: 'tree', owner: 'o', repo: 'r', ref: 'main',
+  });
+  assert.deepEqual(parseGithubFetchUrl('https://github.com/o/r/tree/main/src/My%20Folder'), {
+    action: 'tree', owner: 'o', repo: 'r', path: 'src/My Folder', ref: 'main',
+  });
+  assert.equal(parseGithubFetchUrl('https://github.com/o/r/tree/main/src%2Fescape'), undefined);
   assert.equal(parseGithubFetchUrl('https://github.com/o/r/issues/1'), undefined);
   assert.equal(parseGithubFetchUrl('https://example.com/o/r'), undefined);
   assert.equal(parseGithubFetchUrl('not a url'), undefined);
+});
+
+test('native-fetch: blob/tree shape detector fails closed credentialed, declines public', async () => {
+  const { tryGithubFetchUrl } = await import('../src/native-fetch.js');
+  let calls = 0;
+  const failOnCall = async () => {
+    calls += 1;
+    throw new Error('shape verdict must precede any API probe');
+  };
+  const credentialed = { env: { GITHUB_TOKEN: 'test-token' } } as Parameters<typeof tryGithubFetchUrl>[1];
+  const publicEnv = { env: {} } as Parameters<typeof tryGithubFetchUrl>[1];
+  // Raw blob shape with a malformed percent-encoding: no bounded candidates.
+  const malformed = 'https://github.com/o/r/blob/main/%ZZ';
+  await assert.rejects(tryGithubFetchUrl(malformed, credentialed, failOnCall), /no candidate identity to prove out/);
+  assert.equal(await tryGithubFetchUrl(malformed, publicEnv, failOnCall), undefined);
+  // Over-cap remainder with a percent-encoded tree kind: decoded shape still matches.
+  const encodedKind = 'https://github.com/o/r/%74ree/a/b/c/d/e/f/g/h/i';
+  await assert.rejects(tryGithubFetchUrl(encodedKind, credentialed, failOnCall), /no candidate identity to prove out/);
+  assert.equal(await tryGithubFetchUrl(encodedKind, publicEnv, failOnCall), undefined);
+  // Malformed kind matches neither raw nor decoded: not a blob/tree shape, decline either way.
+  const malformedKind = 'https://github.com/o/r/%ZZ/main/file';
+  assert.equal(await tryGithubFetchUrl(malformedKind, credentialed, failOnCall), undefined);
+  assert.equal(await tryGithubFetchUrl(malformedKind, publicEnv, failOnCall), undefined);
+  // Non blob/tree shape: decline either way.
+  assert.equal(await tryGithubFetchUrl('https://github.com/o/r/issues/1', credentialed, failOnCall), undefined);
+  assert.equal(calls, 0, 'shape verdicts must never probe the API');
+});
+
+test('native-fetch: encoded tree kind with malformed path fails closed credentialed, declines public', async () => {
+  const { tryGithubFetchUrl } = await import('../src/native-fetch.js');
+  let calls = 0;
+  const failOnCall = async () => {
+    calls += 1;
+    throw new Error('shape verdict must precede any API probe');
+  };
+  const credentialed = { env: { GITHUB_TOKEN: 'test-token' } } as Parameters<typeof tryGithubFetchUrl>[1];
+  const publicEnv = { env: {} } as Parameters<typeof tryGithubFetchUrl>[1];
+  const mixed = 'https://github.com/o/r/%74ree/main/%ZZ';
+  await assert.rejects(tryGithubFetchUrl(mixed, credentialed, failOnCall), /no candidate identity to prove out/);
+  assert.equal(await tryGithubFetchUrl(mixed, publicEnv, failOnCall), undefined);
+  assert.equal(calls, 0, 'shape verdict must precede any API probe');
 });
 
 test('native-fetch: cache helpers roundtrip through retrieve', async () => {
@@ -173,6 +221,15 @@ test('native-fetch: specialist fallback order feed/media/github-then-reader', as
         { status: 200, headers: { 'content-type': 'application/rss+xml' } },
       );
     }
+    // Public-missing API resource (404, no credentials): the eligible page
+    // fallback declines to the reader. Terminal failures (auth, 403
+    // permission/upstream_error, rate_limited, transport errors) rethrow
+    // instead of hiding behind anonymous content.
+    if (url.includes('api.github.com/repos/o/r/issues/9')) {
+      return new Response(JSON.stringify({ message: 'Not Found' }), {
+        status: 404, headers: { 'content-type': 'application/json' },
+      });
+    }
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
   try {
@@ -185,8 +242,8 @@ test('native-fetch: specialist fallback order feed/media/github-then-reader', as
       env: {}, lookup: async () => [{ address: '142.250.72.14', family: 4 as const }],
     } as unknown as Parameters<typeof callNativeTool>[2]);
     assert.match(JSON.stringify(media), /NF OEmbed/);
-    // issues/pulls URLs route to the github tool first; the stub throws
-    // there, so tryGithubUrlFetch fails closed and the reader serves via seam.
+    // issues/pulls URLs route to the github tool first; a public-missing
+    // resource declines there, so the reader serves via seam.
     const gh = await callNativeTool('fetch', { url: 'https://github.com/o/r/issues/9' }, seamOptions());
     assert.match(JSON.stringify(gh), /NativeFetch body words/);
   } finally {

@@ -58,6 +58,22 @@ export {
 } from './github-request-contract.js';
 export type { GithubAction, GithubRequest, GithubRequestInput } from './github-request-contract.js';
 
+/** Canonical action-to-command registry (single source; no parallel list). */
+export const GITHUB_COMMAND_IDS: Readonly<Record<string, string>> = Object.freeze(Object.assign(Object.create(null), {
+  file: 'github.file',
+  repo: 'github.repo',
+  search: 'github.search',
+  search_repos: 'github.search_repos',
+  issues: 'github.issues',
+  pulls: 'github.pulls',
+  releases: 'github.releases',
+  commits: 'github.commits',
+  tree: 'github.tree',
+  trending: 'github.trending',
+  workflows: 'github.workflows',
+  runs: 'github.runs',
+}));
+
 // ── Core vocabulary ──
 
 export type GithubAuthTier = 'anonymous' | 'env_var';

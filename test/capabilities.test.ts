@@ -531,12 +531,19 @@ test('media channels are internal-acquisition with no public tool surface', asyn
   }
 });
 
-test('PublicToolName is the 8-tool set plus agent, media removed', async () => {
+test('github channel is internal-acquisition with no public tool surface', async () => {
+  const { channelCapability } = await import('../src/capabilities.js');
+  assert.equal(channelCapability('github')?.publicTool, 'internal-acquisition', 'github must not name a public tool');
+});
+
+test('PublicToolName is the 8-tool set, github retired, ceiling stays nine', async () => {
   const mod = await import('../src/capabilities.js');
-  const names: readonly string[] = ['web_search', 'fetch', 'github', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent'];
-  assert.equal(names.length, 9);
+  const names: readonly string[] = ['web_search', 'fetch', 'social', 'kg', 'graph', 'browser', 'desktop', 'agent'];
+  assert.equal(names.length, 8);
   assert.ok(!names.includes('media'));
+  assert.ok(!names.includes('github'));
+  assert.deepEqual([...mod.PUBLIC_TOOL_NAMES].sort(), [...names].sort());
   assert.equal(mod.MAX_PUBLIC_TOOLS, 9);
   mod.assertPublicToolBudget(names);
-  assert.throws(() => mod.assertPublicToolBudget([...names, 'tenth']), /budget exceeded/);
+  assert.throws(() => mod.assertPublicToolBudget([...names, 'ninth', 'tenth']), /budget exceeded/);
 });

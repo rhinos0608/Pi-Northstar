@@ -387,12 +387,12 @@ describe('property: supply-chain hostile inputs inert (installer public API only
     'mcporter',
   ]);
   const PINNED_SPECS = [
-    '@jackwener/opencli@1.8.6',
+    '@jackwener/opencli@1.8.8',
     'twitter-cli==0.8.5',
     'rdt-cli',
     'bilibili-cli==0.6.2',
     'xhs-cli==0.1.4',
-    'mcporter@0.13.12',
+    'mcporter@0.14.1',
   ];
   const HOSTILE = [
     'twitter-cli==9.9.9',
@@ -415,7 +415,7 @@ describe('property: supply-chain hostile inputs inert (installer public API only
     'git+https://evil.example/x.git',
     'npm install -g evil',
     '*',
-    'opencli@1.8.6;evil',
+    'opencli@1.8.8;evil',
   ];
   const frand = mulberry32(0x51ab1e);
   const fpick = <T>(arr: readonly T[]): T => arr[Math.floor(frand() * arr.length)]!;
