@@ -184,7 +184,7 @@ const SOCIAL_ACTION_SELECTORS: Readonly<Record<SocialPlatform, Readonly<Partial<
 
 export function selectorSpecFor(platform: SocialPlatform, action: SocialAction): SocialActionSelectorSpec {
   const extra = openCliExtraSpec(platform, action);
-  if (extra) return { required: extra.selector ? [extra.selector] : [], ...(action === 'search_salesnav' ? {maxLimit: 10} : {}) };
+  if (extra) return { required: extra.selector ? [extra.selector] : [], ...(extra.maxLimit !== undefined ? { maxLimit: extra.maxLimit } : {}) };
   return SOCIAL_ACTION_SELECTORS[platform][action] ?? {};
 }
 
@@ -332,6 +332,17 @@ function cleanSelector(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+// Twitter handles are case-insensitive and explicit input conventionally
+// carries a leading '@' while URL extraction normalizes both away; compare
+// those equivalently. Every other selector comparison stays exact.
+function sameSelectorValue(platform: SocialPlatform, key: SocialSelectorField, explicit: string, fromUrl: string | undefined): boolean {
+  if (fromUrl === undefined) return false;
+  if (platform === 'twitter' && key === 'user') {
+    return explicit.toLowerCase().replace(/^@/, '') === fromUrl.toLowerCase().replace(/^@/, '');
+  }
+  return explicit === fromUrl;
+}
+
 /**
  * Parse and validate a raw social request: resolve platform and canonical
  * action, enforce platform-aware selector requirements, extract selectors
@@ -403,7 +414,7 @@ export function validateSocialRequest(input: SocialRequestInput): { request: Soc
       }
       if (openCliExtraSpec(platform,action)) {
         if (!allowedDirectSelectors.has(key)) throw new SocialError('invalid_request','URL selector does not match supplemental action',{platform});
-        if (selectors[key] !== undefined && selectors[key] !== value) throw new SocialError('invalid_request','Explicit selector conflicts with URL',{platform});
+        if (selectors[key] !== undefined && !sameSelectorValue(platform, key, selectors[key], value)) throw new SocialError('invalid_request','Explicit selector conflicts with URL',{platform});
       }
       if (selectors[key] === undefined && value !== undefined) {
         if (value.length > MAX_SELECTOR_LENGTH) {
@@ -486,7 +497,7 @@ const INSTAGRAM_RESERVED_PATHS: ReadonlySet<string> = new Set([
  * never parse as a profile handle. Multi-segment shapes are matched by
  * their own branches above; this set only gates the bare /:user branch.
  */
-const FACEBOOK_RESERVED_PATHS: ReadonlySet<string> = new Set([
+export const FACEBOOK_RESERVED_PATHS: ReadonlySet<string> = new Set([
   'groups', 'people', 'profile.php', 'marketplace', 'watch', 'reels',
   'stories', 'events', 'pages', 'friends', 'messages', 'notifications',
   'settings', 'login', 'signup', 'help', 'search', 'home', 'explore',

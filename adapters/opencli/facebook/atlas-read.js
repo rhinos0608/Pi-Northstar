@@ -5,11 +5,13 @@ import { ArgumentError, AuthRequiredError, CommandExecutionError, EmptyResultErr
 function target(kind, value) {
   const raw = String(value ?? '').trim();
   if (kind === 'user-posts') {
-    if (!/^[A-Za-z0-9][A-Za-z0-9.]{0,149}$/.test(raw) || /^(groups|people|marketplace|watch|reels|stories|events|pages|friends|messages|notifications|settings|login|signup|help|search|home|explore|videos|photos|gaming|memories|saved|jobs|ads|feeds|me|share|l.php|login.php|watch.php|privacy|terms)$/i.test(raw)) throw new ArgumentError('Invalid Facebook profile identifier');
+    // Reserved-path list mirrors FACEBOOK_RESERVED_PATHS in src/social/social-contract.ts,
+    // the contract owner; this standalone JS adapter cannot import it.
+    if (!/^[A-Za-z0-9][A-Za-z0-9.]{0,149}$/.test(raw) || /^(groups|people|profile.php|marketplace|watch|reels|stories|events|pages|friends|messages|notifications|settings|login|signup|help|search|home|explore|videos|photos|gaming|memories|saved|jobs|ads|feeds|me|share|l.php|login.php|watch.php|privacy|terms)$/i.test(raw)) throw new ArgumentError('Invalid Facebook profile identifier');
     return /^\d+$/.test(raw) ? 'https://www.facebook.com/profile.php?id='+raw : 'https://www.facebook.com/'+encodeURIComponent(raw)+'/';
   }
   if (kind !== 'post') {
-    if (!/^[a-zA-Z0-9._-]{1,150}$/.test(raw)) throw new ArgumentError('Invalid Facebook group identifier');
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}$/.test(raw)) throw new ArgumentError('Invalid Facebook group identifier');
     return 'https://www.facebook.com/groups/' + encodeURIComponent(raw) + '/';
   }
   let u;

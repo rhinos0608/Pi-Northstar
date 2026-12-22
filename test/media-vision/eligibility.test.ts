@@ -4,6 +4,7 @@ import {
   eligibleTiersAfterFailure,
   isGeminiConfigured,
   isGeminiWebEnabled,
+  isLegacyVisionSelection,
   resolveVisionEligibility,
   resolveVisionEligibilityFromEnv,
   VISION_TIER_ORDER,
@@ -144,4 +145,22 @@ it('explicit local selection excludes configured external tiers; endpoint is sti
   assert.deepEqual(resolveVisionEligibilityFromEnv({...env,PI_VISION_BACKEND:'local'}), ['native','local-visionpsy2']);
   assert.deepEqual(resolveVisionEligibilityFromEnv({...env,PI_VISION_BACKEND:'openai-compatible'}), ['native','openai-compatible']);
   assert.deepEqual(resolveVisionEligibilityFromEnv({...env,PI_VISION_BACKEND:'invalid'}), ['native']);
+});
+
+it('explicit openai-compatible selection without its own config fails closed to native', () => {
+  const env = {PI_VISION_BACKEND:'openai-compatible',PI_VISION_GEMINI_ENABLED:'1',GEMINI_API_KEY:'test',PI_VISION_GEMINI_WEB_ENABLED:'1'};
+  assert.deepEqual(resolveVisionEligibilityFromEnv(env), ['native']);
+});
+
+it('explicit legacy selection keeps every configured tier', () => {
+  const env = {PI_VISION_OPENAI_COMPAT_BASE_URL:'https://example.com/v1',PI_VISION_OPENAI_COMPAT_MODEL:'m',PI_VISION_GEMINI_ENABLED:'1',GEMINI_API_KEY:'test',PI_VISION_GEMINI_WEB_ENABLED:'1',PI_VISION_BACKEND:'legacy'};
+  assert.deepEqual(resolveVisionEligibilityFromEnv(env), ['native','openai-compatible','gemini','gemini-web']);
+});
+
+it('isLegacyVisionSelection: unset, empty, and legacy are legacy; named backends are not', () => {
+  assert.equal(isLegacyVisionSelection({}), true);
+  assert.equal(isLegacyVisionSelection({ PI_VISION_BACKEND: '' }), true);
+  assert.equal(isLegacyVisionSelection({ PI_VISION_BACKEND: 'legacy' }), true);
+  assert.equal(isLegacyVisionSelection({ PI_VISION_BACKEND: 'local' }), false);
+  assert.equal(isLegacyVisionSelection({ PI_VISION_BACKEND: 'openai-compatible' }), false);
 });

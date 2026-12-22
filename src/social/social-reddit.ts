@@ -269,9 +269,12 @@ export function createRedditWorker(deps: RedditWorkerDeps = {}): SocialPlatformW
         input=kept;
       }
       const normalized=normalizeRedditPayload(request, plan, input);
+      // Partial evidence is backend-independent: dropped frontpage rows and
+      // truncated rendered trees both mark the page partial on any backend.
+      if(domPartial) normalized.partial=true;
       if(plan.backend==='opencli-reddit-dom'){
         normalized.warnings.unshift('Read from rendered Reddit interface; only loaded visible content is represented.');
-        if(domPartial){normalized.partial=true;normalized.warnings.push('Rendered comment tree may be incomplete.');}
+        if(domPartial) normalized.warnings.push('Rendered comment tree may be incomplete.');
       }
       if(domWarnings.length>0)normalized.warnings.push(...domWarnings);
       if (plan.backend === ARCTIC_SHIFT_BACKEND) {
@@ -321,7 +324,7 @@ export function createRedditWorker(deps: RedditWorkerDeps = {}): SocialPlatformW
     const action=request.action;
     const unsupported=()=>new SocialError('unsupported_action','No rendered route for this request',{platform:'reddit',backend:'opencli-reddit-dom'});
     switch(action){
-      case 'search':args.push('atlas-search',requireCliPositional(requireQuery(request),'query','reddit'),'--sort',request.sort??'relevance','--time',request.timeRange??'all');break;
+      case 'search':if(request.community!==undefined) throw unsupported();args.push('atlas-search',requireCliPositional(requireQuery(request),'query','reddit'),'--sort',request.sort??'relevance','--time',request.timeRange??'all');break;
       case 'get_post':case 'get_thread':case 'get_comments':args.push('atlas-'+action.slice(4),stripFullname(requirePostId(request),'t3'));break;
       case 'get_user_posts':case 'get_user_comments':args.push(action==='get_user_posts'?'atlas-user-posts':'atlas-user-comments',requireUser(request));break;
       case 'get_community_posts':args.push('atlas-community',requireCommunity(request),'--sort',request.sort??'hot');break;
@@ -347,6 +350,9 @@ export function createRedditWorker(deps: RedditWorkerDeps = {}): SocialPlatformW
       // Arctic Shift cannot run unscoped keyword searches. Preserve the Reddit
       // query's explicit author/subreddit filters, reject other search syntax.
       const query=requireQuery(request);
+      // A community selector scopes the search; a conflicting subreddit: query
+      // token is rejected by the duplicate check below, never silently dropped.
+      if(request.community!==undefined) params.subreddit=requireCommunity(request);
       const tokens=query.match(/(?:[^\s"]+|"[^"]*")+/g)??[];
       const terms:string[]=[];
       for(const token of tokens){
@@ -781,11 +787,23 @@ function throwForNativeStatus(response: Response): void {
 }
 
 function nativeStatusError(status: number): SocialError | undefined {
-  if (status === 401) return new SocialError('authentication_required', `Reddit returned ${status}`, { platform: 'reddit' });
-  if (status === 403) return new SocialError('permission_denied', `Reddit returned ${status}`, { platform: 'reddit' });
+  // Per-backend auth/block failures are retryable at the dispatcher level: the
+  // credential failed for this backend, so another backend may still serve.
+  if (status === 401) return new SocialError('authentication_required', `Reddit returned ${status}`, { platform: 'reddit', retryable: true });
+  if (status === 403) return new SocialError('permission_denied', `Reddit returned ${status}`, { platform: 'reddit', retryable: true });
   if (status === 404) return new SocialError('not_found', 'Reddit returned 404', { platform: 'reddit' });
   if (status === 429) return new SocialError('rate_limited', 'Reddit rate limit reached', { platform: 'reddit' });
   return undefined;
+}
+
+// Per-backend session/block failures from OpenCLI unwrap are retryable so the
+// dispatcher may continue to another backend; every other SocialError stays
+// terminal and is returned unchanged.
+function rethrowSessionFailure(error: SocialError): SocialError {
+  if (error.code === 'permission_denied' || error.code === 'authentication_required') {
+    return new SocialError(error.code, error.message, { platform: 'reddit', retryable: true, cause: error });
+  }
+  return error;
 }
 
 async function parseNativeJson(response: Response): Promise<unknown> {
@@ -1085,7 +1103,7 @@ export async function runRedditCli(
 
   if (result.code !== 0) {
     if(command==='opencli'&&(args[1]?.startsWith('atlas-')||args[1]==='frontpage')){
-      try{unwrapOpenCliPayload(JSON.parse(result.stdout),'reddit','opencli-reddit-dom');}catch(e){if(e instanceof SocialError)throw e;}
+      try{unwrapOpenCliPayload(JSON.parse(result.stdout),'reddit','opencli-reddit-dom');}catch(e){if(e instanceof SocialError)throw rethrowSessionFailure(e);}
     }
     throw new SocialError('backend_unavailable', `${command} exited with code ${result.code}`, { platform: 'reddit', backend: backendNameForCommand(command) });
   }
@@ -1099,7 +1117,7 @@ export async function runRedditCli(
     }
     return parsed;
   } catch (error) {
-    if (error instanceof SocialError) throw error;
+    if (error instanceof SocialError) throw rethrowSessionFailure(error);
     throw new SocialError('malformed_upstream', `${command} did not return valid JSON output`, { platform: 'reddit', backend: backendNameForCommand(command), cause: error });
   }
 }

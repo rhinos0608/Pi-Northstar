@@ -125,6 +125,8 @@ export interface OpenCliExtraSpec {
   command: string;
   selector?: 'user' | 'postId' | 'community' | 'topic' | 'query';
   takesLimit: boolean;
+  /** Hard limit ceiling when the command takes a limit; defaults to 100. */
+  maxLimit?: number;
   fields: readonly string[];
 }
 export const OPENCLI_EXTRA_SPECS: Readonly<Partial<Record<SocialPlatform, readonly OpenCliExtraSpec[]>>> = {
@@ -177,7 +179,7 @@ export const OPENCLI_EXTRA_SPECS: Readonly<Partial<Record<SocialPlatform, readon
     { action: 'get_profile_experience', command: 'profile-experience', selector: 'user', takesLimit: false, fields: ["title", "employment_type", "company", "date_range", "start_date", "end_date", "location", "location_type", "description", "skills", "urls", "profile_url"] },
     { action: 'get_profile_projects', command: 'profile-projects', selector: 'user', takesLimit: false, fields: ["title", "date_range", "associated_with", "description", "skills", "urls", "profile_url"] },
     { action: 'get_salesnav_inbox', command: 'salesnav-inbox', takesLimit: true, fields: ["thread_id", "thread_url", "person_name", "last_message_snippet", "last_activity_time", "unread", "unread_count", "total_message_count", "archived"] },
-    { action: 'search_salesnav', command: 'salesnav-search', selector: 'query', takesLimit: true, fields: ["name", "title", "company", "location", "degree", "profile_url", "lead_url"] },
+    { action: 'search_salesnav', command: 'salesnav-search', selector: 'query', takesLimit: true, maxLimit: 10, fields: ["name", "title", "company", "location", "degree", "profile_url", "lead_url"] },
     { action: 'get_salesnav_thread', command: 'salesnav-thread', selector: 'topic', takesLimit: true, fields: ["thread_id", "thread_url", "sender", "text", "timestamp", "subject", "message_id", "delivered_at", "type", "total_message_count"] },
     { action: 'search_jobs', command: 'search', selector: 'query', takesLimit: true, fields: ["title", "company", "location", "listed", "salary", "url"] },
     { action: 'get_sent_invitations', command: 'sent-invitations', takesLimit: false, fields: ["name", "profile_url", "invited_date_text"] },

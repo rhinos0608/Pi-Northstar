@@ -529,16 +529,22 @@ export async function runFetchVideoAnalysis(
     }
     const text = pipeline.evidence.map((entry) => entry.text).join('\n\n');
     const keyframeCount = pipeline.evidence.filter((entry) => entry.kind === 'keyframe').length;
-    if (keyframeCount === 0 && isLegacyVisionSelection(env) && isGeminiVideoEnabled(env)) {
-      const geminiVideo = await runGeminiVideoFallback(admitted.path, admitted.byteLength, basename);
-      if (geminiVideo !== undefined) {
-        return {
-          text: geminiVideo.text,
-          warnings: [...warnings, ...geminiVideo.warnings.filter((warning) => !warnings.includes(warning))],
-          keyframes: 0,
-          synthesized: false,
-          degraded: false,
-        };
+    if (keyframeCount === 0) {
+      if (isLegacyVisionSelection(env) && isGeminiVideoEnabled(env)) {
+        const geminiVideo = await runGeminiVideoFallback(admitted.path, admitted.byteLength, basename);
+        if (geminiVideo !== undefined) {
+          return {
+            text: geminiVideo.text,
+            warnings: [...warnings, ...geminiVideo.warnings.filter((warning) => !warnings.includes(warning))],
+            keyframes: 0,
+            synthesized: false,
+            degraded: false,
+          };
+        }
+      } else if (isGeminiVideoEnabled(env)) {
+        // The configured Gemini-video flag must not be a silent no-op on an
+        // explicit non-legacy backend selection; record why it did not run.
+        warnings.push('gemini-video-fallback-skipped-non-legacy');
       }
     }
     let synthesis: { text: string; model: string } | undefined;

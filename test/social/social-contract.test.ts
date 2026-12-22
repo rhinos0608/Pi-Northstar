@@ -1,4 +1,3 @@
-import { OPENCLI_EXTRA_SPECS } from '../../src/social/social-core.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -82,18 +81,20 @@ test('canonical actions match the Stage 2 capability table exactly', () => {
     'search', 'get_post', 'get_thread', 'get_comments', 'get_comment_replies',
     'get_profile', 'get_user_posts', 'get_followers', 'get_following',
     'get_feed', 'get_trending', 'get_saved', 'get_notifications',
-    ...OPENCLI_EXTRA_SPECS.twitter!.map(spec => spec.action),
+    'get_user_collection', 'get_article', 'get_bookmark_folders', 'get_bookmark_folder',
+    'get_device_feed', 'get_liked_posts', 'get_lists', 'get_list_members', 'get_list_posts', 'get_self_profile',
   ]);
   assert.deepEqual(canonicalActionsFor('reddit'), [
     'search', 'get_post', 'get_thread', 'get_comments', 'get_comment_replies',
     'get_profile', 'get_user_posts', 'get_user_comments', 'get_feed',
     'get_trending', 'get_saved', 'get_community', 'get_community_posts',
-    ...OPENCLI_EXTRA_SPECS.reddit!.map(spec => spec.action),
+    'get_frontpage', 'get_subscriptions', 'get_liked_posts', 'get_self_profile',
   ]);
   assert.deepEqual(canonicalActionsFor('xiaohongshu'), [
     'search', 'get_post', 'get_comments', 'get_profile', 'get_user_posts',
     'get_followers', 'get_following', 'get_feed', 'get_saved', 'get_notifications',
-    ...OPENCLI_EXTRA_SPECS.xiaohongshu!.map(spec => spec.action),
+    'get_creator_note_detail', 'get_creator_notes', 'get_creator_notes_summary', 'get_creator_profile',
+    'get_creator_stats', 'get_draft', 'get_drafts', 'get_liked_posts', 'get_self_profile',
   ]);
   assert.deepEqual(canonicalActionsFor('facebook'), [
     'search', 'get_profile', 'get_user_posts', 'get_feed', 'get_notifications', 'get_community', 'get_community_posts', 'get_post', 'get_groups', 'get_events', 'get_friend_suggestions', 'get_memories', 'get_marketplace_inbox', 'get_marketplace_listings', 'get_self_profile',
@@ -101,16 +102,19 @@ test('canonical actions match the Stage 2 capability table exactly', () => {
   assert.deepEqual(canonicalActionsFor('instagram'), [
     'search', 'get_profile', 'get_user_posts', 'get_followers', 'get_following',
     'get_trending', 'get_saved',
-    ...OPENCLI_EXTRA_SPECS.instagram!.map(spec => spec.action),
+    'get_self_profile',
   ]);
   assert.deepEqual(canonicalActionsFor('v2ex'), [
     'get_topic', 'get_thread', 'get_comments', 'get_profile', 'get_trending',
     'get_community', 'get_community_posts', 'get_notifications',
-    ...OPENCLI_EXTRA_SPECS.v2ex!.map(spec => spec.action),
+    'get_latest', 'get_nodes', 'get_user_posts', 'get_self_profile',
   ]);
   assert.deepEqual(canonicalActionsFor('linkedin'), [
     'search', 'get_profile', 'get_user_posts', 'get_feed',
-    ...OPENCLI_EXTRA_SPECS.linkedin!.map(spec => spec.action),
+    'get_company', 'get_connections', 'get_inbox', 'get_job', 'get_job_preferences',
+    'get_post_analytics', 'get_profile_analytics', 'get_profile_experience', 'get_profile_projects',
+    'get_salesnav_inbox', 'search_salesnav', 'get_salesnav_thread', 'search_jobs', 'get_sent_invitations',
+    'get_services', 'get_inbox_thread', 'get_self_profile',
   ]);
 });
 
@@ -828,9 +832,9 @@ test('facade re-exports the full 66-export surface without drift', () => {
       `facade.${name} drifts from social-entity-contract`,
     );
   }
-  // 30 runtime values: 9 consts + 20 functions + SocialError.
+  // 31 runtime values: 10 consts + 20 functions + SocialError.
   const runtimeNames = [
-    'DEFAULT_SOCIAL_LIMIT', 'MAX_SELECTOR_LENGTH', 'SOCIAL_ACTIONS', 'SOCIAL_CANONICAL_ACTIONS', 'SOCIAL_DATE_RE',
+    'DEFAULT_SOCIAL_LIMIT', 'FACEBOOK_RESERVED_PATHS', 'MAX_SELECTOR_LENGTH', 'SOCIAL_ACTIONS', 'SOCIAL_CANONICAL_ACTIONS', 'SOCIAL_DATE_RE',
     'SOCIAL_ENTITY_KINDS', 'SOCIAL_MAX_CURSOR_LENGTH', 'SOCIAL_MAX_LIMIT', 'SOCIAL_PLATFORMS',
     'SocialError', 'auxSpecFor', 'backendSupportsAction', 'canonicalActionsFor', 'decodeSocialCursor',
     'encodeSocialCursor', 'extractSelectorsFromUrl', 'isAdvertisedAction', 'isSocialAction',

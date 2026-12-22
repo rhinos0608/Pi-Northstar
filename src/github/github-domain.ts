@@ -840,7 +840,11 @@ async function handleTree(request: GithubRequest, args: Record<string, unknown>,
     const url = new URL(`${repoUrl(owner, repo)}/contents/${path.split('/').map(encodeURIComponent).join('/')}`);
     if (request.ref !== undefined) url.searchParams.set('ref', request.ref);
     const { data } = await githubFetch(url.href, env, signal);
-    const rows = Array.isArray(data) ? data : [data];
+    // The contents endpoint lists a directory as an array; a single object
+    // means the path is not a directory listing (e.g. a file), which must
+    // not masquerade as a subtree tree.
+    if (!Array.isArray(data)) throw githubError('not_found', 'GitHub subtree path did not return a directory listing');
+    const rows = data;
     const entries = rows.flatMap((entry) => {
       if (!isRecord(entry)) return [];
       const entryPath = stringField(entry, 'path') ?? stringField(entry, 'name');

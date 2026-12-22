@@ -240,7 +240,11 @@ test('public Pi web_search github cursor bypasses ledger and routes locally', as
     const execute = createWebSearchExecute(failingClient, {}, new WebSearchLedger());
     const result = await execute('pi-github-cursor', { query, category: 'github', cursor }, undefined);
     assert.ok((result.details as { ledger?: string }).ledger === undefined, 'cursor reads must not suppress');
-    assert.ok(seen.some((u) => u.startsWith('https://api.github.com/search/repositories')), 'cursor must reach github domain');
+    const searchUrl = seen.find((u) => u.startsWith('https://api.github.com/search/repositories'));
+    assert.ok(searchUrl !== undefined, 'cursor must reach github domain');
+    assert.equal(new URL(searchUrl).searchParams.get('page'), '2', 'cursor page must carry over to the API request');
+    const command = ((result.details as Record<string, unknown>).details as Record<string, unknown>).northstarCommand as { outcome: string };
+    assert.equal(command.outcome, 'success');
   } finally {
     globalThis.fetch = savedFetch;
   }

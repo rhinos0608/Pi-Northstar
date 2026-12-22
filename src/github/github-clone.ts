@@ -48,6 +48,7 @@ import {
   type GithubRequest,
   type GithubWorker,
 } from './github-contract.js';
+import { githubToken } from './github-domain.js';
 
 /** Backend name registered in the GithubBackendPlan seam. */
 export const GITHUB_CLONE_BACKEND = 'github-clone';
@@ -690,11 +691,9 @@ export interface GithubCloneOutcome {
 function resolveCloneToken(deps: GithubCloneDependencies): string | undefined {
   const explicit = deps.token?.trim();
   if (explicit) return explicit;
-  const env = deps.parentEnv ?? process.env;
-  const primary = env.GITHUB_TOKEN?.trim();
-  if (primary) return primary;
-  const fallback = env.GH_TOKEN?.trim();
-  return fallback || undefined;
+  // Shared operator-token selection: same trim/blank-is-absent semantics and
+  // GH_TOKEN fallback as the GitHub tool's own token gate.
+  return githubToken(deps.parentEnv ?? process.env);
 }
 
 function isMissingBinary(error: unknown): boolean {

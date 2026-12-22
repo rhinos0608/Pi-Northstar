@@ -126,7 +126,19 @@ function getWorker(path: string, revision: string): Promise<WorkerRuntime> {
   void pending.catch(() => { if (cache.get(key) === pending) cache.delete(key); });
   return pending;
 }
-async function encodeLocal(path: string, revision: string, texts: string[], maxLength: number, signal?: AbortSignal): Promise<Float32Array[]> {
+/** Race a queued task against caller abort so an aborted caller leaves
+ * promptly instead of waiting for the shared queue to drain. */
+function withAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return task;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    task.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+export async function encodeLocal(path: string, revision: string, texts: string[], maxLength: number, signal?: AbortSignal): Promise<Float32Array[]> {
   const vectors: Float32Array[] = [];
   for (let i=0; i<texts.length; i+=4) {
     signal?.throwIfAborted();
@@ -137,7 +149,10 @@ async function encodeLocal(path: string, revision: string, texts: string[], maxL
       return (await getWorker(path, revision)).encode(batch, maxLength, signal);
     });
     queue.tail = task;
-    vectors.push(...await task);
+    // Leave promptly when the caller aborts instead of waiting for the shared
+    // queue to drain; the queued task still re-checks the signal before
+    // dispatch, so an abandoned request never reaches the worker.
+    vectors.push(...await withAbort(task, signal));
   }
   signal?.throwIfAborted();
   return vectors;

@@ -55,3 +55,42 @@ test('explicit external sidecar remains usable and gets raw input', async () => 
     assert.deepEqual(seen,['http://127.0.0.1:9876/v1/health','http://127.0.0.1:9876/v1/embeddings']);
   } finally { globalThis.fetch=original; }
 });
+
+test('queued local embedding leaves promptly on caller abort', async () => {
+  const { encodeLocal } = await import('../../src/sidecar/local-embedding.js');
+  const global = globalThis as typeof globalThis & Cache;
+  const path = `/tmp/abort-test-${Date.now()}.onnx`;
+  const revision = 'abort-test-revision';
+  const cacheKey = JSON.stringify([path, 'q8', revision]);
+  // Inject a fake worker runtime into the shared cache so getWorker returns
+  // it without spawning; encode is gated so the first call holds the queue.
+  let releaseFirst!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const fakeRuntime = {
+    encode: async () => { await gate; return [new Float32Array(768)]; },
+  };
+  const cache = global[key] ?? new Map();
+  global[key] = cache;
+  cache.set(cacheKey, Promise.resolve(fakeRuntime) as never);
+  const controller = new AbortController();
+  try {
+    const first = encodeLocal(path, revision, ['one'], 1024);
+    await new Promise((resolve) => setImmediate(resolve)); // let the first task reach the gate
+    const second = encodeLocal(path, revision, ['two'], 1024, controller.signal);
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    // The second caller must leave promptly, while the first job is still
+    // queued and the gate is closed.
+    await assert.rejects(second, (error: unknown) => error instanceof Error && error.name === 'AbortError');
+    // Releasing the gate lets the first call finish; the abandoned queued
+    // task re-checks the signal before dispatch and never reaches the
+    // worker, and later calls still work (the queue chain is intact).
+    releaseFirst();
+    const firstVectors = await first;
+    assert.equal(firstVectors.length, 1);
+    const thirdVectors = await encodeLocal(path, revision, ['three'], 1024);
+    assert.equal(thirdVectors.length, 1);
+  } finally {
+    cache.delete(cacheKey);
+  }
+});

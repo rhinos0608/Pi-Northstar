@@ -143,7 +143,7 @@ test('m2: credentialed over-cap blob shape throws (never page fallback)', async 
   assert.equal(calls, 0);
 });
 
-test('m2: ?ref= mismatch rejects safely (no URL or token echoed)', async () => {
+test('m2: ?ref= mismatch is an unresolved pin, not a terminal rejection', async () => {
   const { tryGithubFetchUrl } = await import('../../src/native-fetch.js');
   let calls = 0;
   const task = tryGithubFetchUrl(
@@ -152,11 +152,22 @@ test('m2: ?ref= mismatch rejects safely (no URL or token echoed)', async () => {
     async () => { calls += 1; return { text: 'x', details: {} } as never; },
   );
   const error = await task.then(() => undefined, (err: unknown) => err);
+  // The unresolved pin falls back to split probing. Two sibling splits both
+  // prove out, which is ambiguous, so a credentialed read still fails closed
+  // — without echoing the URL or token.
   assert.ok(error instanceof SocialError);
-  assert.equal(calls, 0);
+  assert.equal(calls, 2);
   const text = `${(error as Error).message} ${(error as { code?: unknown }).code}`;
   assert.ok(!text.includes('github.com/o/r/blob/feature/foo/bar.ts'));
   assert.ok(!text.includes('s3cret-token-value'));
+  // Public reads decline the ambiguous result to the ordinary page fetch.
+  const publicOut = await tryGithubFetchUrl(
+    'https://github.com/o/r/blob/feature/foo/bar.ts?ref=main',
+    { env: {} },
+    async () => { calls += 1; return { text: 'x', details: {} } as never; },
+  );
+  assert.equal(publicOut, undefined);
+  assert.equal(calls, 4);
 });
 
 test('m2: terminal, abort and unknown errors stay terminal under token', async () => {

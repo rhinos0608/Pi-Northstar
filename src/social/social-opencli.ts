@@ -18,6 +18,7 @@ import { OPENCLI_EXTRA_SPECS, openCliExtraSpec, SOCIAL_PLATFORMS } from './socia
 import { spawnCliCommand } from '../process/cli-command.js';
 import { redactCliDiagnostics, requireCliPositional } from './social-cli-safety.js';
 import {
+  FACEBOOK_RESERVED_PATHS,
   SocialError,
   parseSocialDate,
   socialEntityId,
@@ -270,7 +271,8 @@ function mapOpenCliArgs(request: SocialRequest): string[] | null {
           return ['opencli', site, 'profile', requireSelector(request, 'user')];
         case 'get_user_posts': {
           const user = requireSelector(request, 'user');
-          if (!/^[A-Za-z0-9][A-Za-z0-9.]{0,149}$/.test(user) || /^(groups|people|marketplace|watch|reels|stories|events|pages|friends|messages|notifications|settings|login|signup|help|search|home|explore|videos|photos|gaming|memories|saved|jobs|ads|feeds|me|share|l.php|login.php|watch.php|privacy|terms)$/i.test(user)) {
+          // Reserved-path list is owned by FACEBOOK_RESERVED_PATHS in social-contract.ts.
+          if (!/^[A-Za-z0-9][A-Za-z0-9.]{0,149}$/.test(user) || FACEBOOK_RESERVED_PATHS.has(user.toLowerCase())) {
             throw new SocialError('invalid_request', 'invalid Facebook profile identifier', { platform: site });
           }
           return ['opencli', site, 'atlas-user-posts', user, '--limit', limit];
@@ -290,7 +292,8 @@ function mapOpenCliArgs(request: SocialRequest): string[] | null {
             if (!['facebook.com','www.facebook.com','m.facebook.com'].includes(u.hostname) || u.username || u.password || u.port || !m) throw new SocialError('invalid_request', 'invalid facebook group URL', { platform: site });
             group = m[1]!;
           }
-          if (!/^[\w.-]{1,150}$/.test(group)) throw new SocialError('invalid_request','invalid facebook group identifier',{platform:site});
+          // Group ids start alphanumeric; '.' and '..' are never valid identifiers.
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,149}$/.test(group)) throw new SocialError('invalid_request','invalid facebook group identifier',{platform:site});
           return ['opencli', site, request.action === 'get_community' ? 'atlas-group' : 'atlas-group-posts', group, '--limit', limit];
         }
         case 'get_post': {
@@ -753,6 +756,11 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
     }
     const platform = request.platform;
 
+    // Actions owned by the supplemental OpenCLI spec are not the base worker's
+    // responsibility: return no plans instead of claiming unsupported_action so
+    // the dispatcher's supplemental-worker selection can serve them.
+    if (openCliExtraSpec(platform, request.action)) return null;
+
     // Deterministic unsupported_action with no child process. Instagram has no
     // verified read-only post-detail adapter; download is never dispatched.
     if (!PLATFORM_ACTIONS[platform].includes(request.action)) {
@@ -903,7 +911,7 @@ export const OPENCLI_EXTRA_CAPABILITIES = SOCIAL_PLATFORMS.flatMap(platform => {
   return specs?.length ? [{platform, capability: {
     name: OPENCLI_EXTRA_BACKEND, type: 'external' as const, command: 'opencli',
     verifiedVersion: OPENCLI_VERSION,
-    operations: specs.map(spec => operation(spec.action, [spec.command], spec.selector ? [spec.selector] : [], spec.action === 'search_salesnav' ? 10 : 100)),
+    operations: specs.map(spec => operation(spec.action, [spec.command], spec.selector ? [spec.selector] : [], spec.maxLimit ?? 100)),
   }}] : [];
 });
 

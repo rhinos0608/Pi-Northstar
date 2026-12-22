@@ -24,7 +24,7 @@ Research references:
 
 ## Decision
 
-Replace public custom-CDP browser automation with a Pi-owned, typed adapter around exact-pinned `agent-browser@0.38.1`.
+Replace public custom-CDP browser automation with a Pi-owned, typed adapter around exact-pinned `agent-browser@0.38.1` (the version pinned at decision time; the process wrapper now targets `agent-browser@0.43.0` via `EXPECTED_AGENT_BROWSER_VERSION`).
 
 Preserve public tool name `browser`, existing input names, and existing actions:
 

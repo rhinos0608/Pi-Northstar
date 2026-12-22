@@ -78,6 +78,13 @@ import { northstarTextResult, textResult } from '../core/tool-output.js';
 import { isSocialWriteAction } from './social-write-contract.js';
 import { trySocialWrite } from './social-write-policy.js';
 
+// Tag "nothing was dispatched because no eligible backend exists" so callers
+// (native-fetch social URL specialization) can distinguish it from
+// dispatched-but-failed backend_unavailable, which must keep its failure list.
+function noEligibleBackendError(code: 'backend_unavailable', message: string, platform: SocialPlatform): SocialError {
+  return Object.assign(new SocialError(code, message, { platform }), { noEligibleBackend: true });
+}
+
 // ── Backend-operation registry (single source of truth for plan eligibility) ──
 // Aggregated from the per-worker verified capability declarations. A worker
 // plan executes only when its backend declares an operation for the requested
@@ -603,7 +610,7 @@ export async function executeSocial(
   const defaults = workers === undefined ? defaultWorkers(env) : undefined;
   const worker = workers?.[platform] ?? (workers === undefined && openCliExtraSpec(platform, request.action) && !(platform==='reddit'&&request.action==='get_frontpage') ? createOpenCliExtraWorker({env}) : defaults?.[platform]);
   if (worker === undefined) {
-    throw new SocialError('backend_unavailable', `no social worker for ${platform}`, { platform });
+    throw noEligibleBackendError('backend_unavailable', `no social worker for ${platform}`, platform);
   }
   const context = options.signal !== undefined ? { signal: options.signal } : {};
 
@@ -611,15 +618,9 @@ export async function executeSocial(
   const eligible = plans.filter((plan) => socialRegistrySupports(plan.backend, platform, request.action));
   if (eligible.length === 0) {
     if (plans.length > 0) {
-      throw new SocialError(
-        'backend_unavailable',
-        `no registry-declared backend for ${platform} ${request.action}`,
-        { platform },
-      );
+      throw noEligibleBackendError('backend_unavailable', `no registry-declared backend for ${platform} ${request.action}`, platform);
     }
-    throw new SocialError('backend_unavailable', `no usable ${platform} backend for ${request.action}`, {
-      platform,
-    });
+    throw noEligibleBackendError('backend_unavailable', `no usable ${platform} backend for ${request.action}`, platform);
   }
   const pinned = pinCursorPlans(request, eligible);
   const ordered = request.cursor === undefined ? orderPlans(platform, pinned) : [...pinned];

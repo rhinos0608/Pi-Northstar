@@ -100,6 +100,19 @@ function run(root: string, bytes: Uint8Array, prompt: string, signal?: AbortSign
   });
 }
 /** Only internal fixed prompts and sniff-verified image bytes enter the model. */
+/** Race a queued job against caller abort so an aborted caller leaves
+ * promptly instead of waiting for the shared queue to drain. The queued job
+ * itself still re-checks the signal before dispatch. */
+function withAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return task;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    task.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 export async function describeLocalVision(bytes: Uint8Array, mime: string, prompt: string,
     env: Env = process.env, signal?: AbortSignal): Promise<string> {
   if (!isLocalVisionSelected(env)) throw new Error('Local vision not selected');
@@ -108,5 +121,12 @@ export async function describeLocalVision(bytes: Uint8Array, mime: string, promp
   if (pending>=MAX_PENDING) throw new Error('Local vision queue full');
   signal?.throwIfAborted();pending++;
   const job = queue.catch(()=>undefined).then(()=>run(resolveLocalVisionRoot(env),bytes,prompt,signal));
-  queue = job;try {const text=await job;signal?.throwIfAborted();return text;}finally{pending--;}
+  queue = job;
+  // The queue reservation is released when the job settles, not when the
+  // caller leaves early: an aborted caller must not free the slot while the
+  // queued job still consumes worker resources.
+  job.then(() => { pending--; }, () => { pending--; });
+  const text = await withAbort(job, signal);
+  signal?.throwIfAborted();
+  return text;
 }

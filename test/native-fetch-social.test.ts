@@ -222,6 +222,21 @@ test('trySocialUrlFetch: classified failures never downgrade to page fallback', 
   }
 });
 
+test('trySocialUrlFetch: no-eligible-backend mapping stays page-fallback eligible', async () => {
+  const { trySocialUrlFetch } = await import('../src/native-fetch.js');
+  const { executeSocial } = await import('../src/social/social.js');
+  // With no workers configured, executeSocial marks the failure as
+  // no-eligible-backend (nothing was dispatched), so the guarded page
+  // reader stays eligible. A dispatched-but-failed backend_unavailable
+  // without the marker still propagates (see classified-failures test).
+  const out = await trySocialUrlFetch(
+    'https://x.com/someuser/status/123',
+    { env: {} },
+    (async (input: Record<string, unknown>) => executeSocial(input as never, { workers: {} })) as never,
+  );
+  assert.equal(out, undefined);
+});
+
 test('trySocialUrlFetch: abort propagates', async () => {
   const { trySocialUrlFetch } = await import('../src/native-fetch.js');
   const controller = new AbortController();

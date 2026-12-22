@@ -204,13 +204,45 @@ export function cacheFetchEntries(
   }
 }
 
+// Strict github.com host check: optional trailing dot and leading www.
+// are stripped, matching the issue/PR mapper's host rules.
+function isGithubFetchHost(parsed: URL): boolean {
+  return parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') === 'github.com';
+}
+
+/**
+ * Percent-decode and validate github.com URL path segments. Shared by
+ * parseGithubFetchUrl, githubFetchUrlCandidates, and
+ * pinnedGithubFetchIdentity so all three apply identical rules.
+ * Returns undefined on malformed encodings or unsafe decoded segments
+ * ('/', '\', '.', '..', or empty).
+ */
+function decodeGithubFetchSegments(parsed: URL): string[] | undefined {
+  try {
+    return parsed.pathname
+      .split('/')
+      .filter(Boolean)
+      .map((segment) => {
+        const decoded = decodeURIComponent(segment);
+        if (decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' || !decoded) {
+          throw new Error('invalid GitHub URL path');
+        }
+        return decoded;
+      });
+  } catch {
+    return undefined;
+  }
+}
+
 export function cacheFetchForRetrieve(input: { query: string; title: string; url: string; snippet: string; content: string }): string | undefined {
   return cacheFetchEntries(input.query, [{ title: input.title, url: input.url, snippet: input.snippet, content: input.content }]);
 }
 
 // Bound on ref/path split probes for one blob/tree URL: the split count
-// grows with path depth, so over-deep remainders keep only the first
-// splits (first-segment parse plus progressively longer refs).
+// grows with path depth. Over-deep remainders produce no bounded candidate
+// set and are never partially probed: a single proven split among the first
+// N could not exclude unprobed deeper siblings, so the caller fails closed
+// (credentialed) or declines to the page reader (public).
 export const GITHUB_FETCH_URL_REF_SPLIT_MAX = 8;
 
 // Map a github.com URL onto the existing github tool. Repo roots and
@@ -231,18 +263,9 @@ export function parseGithubFetchUrl(raw: string): Record<string, unknown> | unde
   }
   // Leading `www.` is stripped before host validation so www.github.com
   // routes exactly like github.com (consistent with parseGithubIssuePrFetchUrl).
-  if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return undefined;
-  const rawSegs = parsed.pathname.split('/').filter(Boolean);
-  let segs: string[];
-  try {
-    segs = rawSegs.map((segment) => {
-      const decoded = decodeURIComponent(segment);
-      if (decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' || !decoded) throw new Error('invalid GitHub URL path');
-      return decoded;
-    });
-  } catch {
-    return undefined;
-  }
+  if (!isGithubFetchHost(parsed)) return undefined;
+  const segs = decodeGithubFetchSegments(parsed);
+  if (segs === undefined) return undefined;
   if (segs.length < 2) return undefined;
   const owner = segs[0]!;
   const repo = segs[1]!.replace(/\.git$/, '');
@@ -271,6 +294,9 @@ export function parseGithubFetchUrl(raw: string): Record<string, unknown> | unde
  * exactly one identity proves out. Zero or several proven identities
  * decline (undefined) to the ordinary page fetch for public reads, but
  * fail closed with invalid_request when GitHub credentials are configured.
+ * Over-cap remainders are never partially probed: probing only the first N
+ * splits could not exclude unprobed deeper siblings from also proving out,
+ * so the candidate set stays empty instead.
  * Returns undefined for non blob/tree shapes (repo roots stay single).
  */
 export function githubFetchUrlCandidates(raw: string): Record<string, unknown>[] | undefined {
@@ -280,18 +306,9 @@ export function githubFetchUrlCandidates(raw: string): Record<string, unknown>[]
   } catch {
     return undefined;
   }
-  if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return undefined;
-  const rawSegs = parsed.pathname.split('/').filter(Boolean);
-  let segs: string[];
-  try {
-    segs = rawSegs.map((segment) => {
-      const decoded = decodeURIComponent(segment);
-      if (decoded.includes('/') || decoded.includes('\\') || decoded === '.' || decoded === '..' || !decoded) throw new Error('invalid GitHub URL path');
-      return decoded;
-    });
-  } catch {
-    return undefined;
-  }
+  if (!isGithubFetchHost(parsed)) return undefined;
+  const segs = decodeGithubFetchSegments(parsed);
+  if (segs === undefined) return undefined;
   if (segs.length < 4) return undefined;
   const owner = segs[0]!;
   const repo = segs[1]!.replace(/\.git$/, '');
@@ -353,7 +370,7 @@ function isGithubBlobTreeShape(raw: string): boolean {
   } catch {
     return false;
   }
-  if (parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '') !== 'github.com') return false;
+  if (!isGithubFetchHost(parsed)) return false;
   const segs = parsed.pathname.split('/').filter(Boolean);
   if (segs.length < 4 || segs[2] === undefined) return false;
   if (segs[2] === 'blob' || segs[2] === 'tree') return true;
@@ -382,9 +399,9 @@ function hasGithubCredentialsForFetchUrl(options: NativeFetchOptions): boolean {
  * Explicit `?ref=` pin on a blob/tree URL. The operator names the ref, so
  * no split probing is needed: leading remainder segments matching the
  * pinned ref are the ref echo, the rest is the path. A remainder that does
- * not start with the pinned ref rejects with invalid_request (never
- * reinterpreted as a path). Returns
- * undefined when no usable pin is present (normal split probing applies).
+ * not start with the pinned ref is an unresolved pin and returns undefined
+ * (normal split probing applies; never reinterpreted as a path). Also
+ * returns undefined when no usable pin is present.
  */
 export function pinnedGithubFetchIdentity(raw: string): Record<string, unknown> | undefined {
   let parsed: URL;
@@ -414,12 +431,11 @@ export function pinnedGithubFetchIdentity(raw: string): Record<string, unknown> 
   if ((kind !== 'blob' && kind !== 'tree') || !owner || !repo) return undefined;
   const rest = segs.slice(3);
   const pinSegs = pin.split('/').filter(Boolean);
-  // Explicit pin must prefix-match the URL remainder: the operator named
-  // the ref, so a non-matching remainder is a caller/URL disagreement.
-  // Reject (never reinterpret as a path or probe on). Message is
-  // static: no URL or credential material is echoed.
+  // Explicit pin must prefix-match the URL remainder. A non-matching
+  // remainder is an unresolved pin: return undefined so normal split
+  // probing / page-reader fallback applies, never reinterpret it as a path.
   const matches = pinSegs.length > 0 && pinSegs.every((seg, index) => rest[index] === seg);
-  if (!matches) throw new SocialError('invalid_request', 'GitHub ?ref= does not match the URL path');
+  if (!matches) return undefined;
   const echo = pinSegs.length;
   const path = rest.slice(echo).join('/');
   if (!path) {
@@ -1440,9 +1456,11 @@ function defaultSocialFetchExecutor(input: Record<string, unknown>, options: Nat
  * Run the closed-map social specialist for a fetch URL. Unmapped shapes
  * return undefined (ordinary guarded page fetch stays eligible). A mapped
  * specialist result returns as-is with its worker provenance; every
- * specialist failure — abort, auth, permission, upstream, policy,
+ * dispatched specialist failure — abort, auth, permission, upstream, policy,
  * not_found — propagates and never downgrades to generic external render.
- * Caller abort propagates as cancellation.
+ * The one exception is a no-eligible-backend mapping: nothing was dispatched
+ * because no backend is configured, so it returns undefined and the guarded
+ * page reader stays eligible. Caller abort propagates as cancellation.
  */
 export async function trySocialUrlFetch(
   url: string,
@@ -1451,7 +1469,18 @@ export async function trySocialUrlFetch(
 ): Promise<BackendCallResult | undefined> {
   const mapping = parseSocialFetchUrl(url);
   if (mapping === undefined) return undefined;
-  return executor({ platform: mapping.platform, action: mapping.action, ...mapping.selectors }, options);
+  try {
+    return await executor({ platform: mapping.platform, action: mapping.action, ...mapping.selectors }, options);
+  } catch (error) {
+    // No eligible backend exists: nothing was dispatched, so the ordinary
+    // guarded page reader stays eligible. Dispatched-but-failed
+    // backend_unavailable (which carries its failure list) and every
+    // terminal class still propagate.
+    if (error instanceof SocialError && (error as SocialError & { noEligibleBackend?: boolean }).noEligibleBackend === true) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 export async function dispatchSpecializedUrl(url: string, options: NativeFetchOptions): Promise<BackendCallResult | undefined> {
