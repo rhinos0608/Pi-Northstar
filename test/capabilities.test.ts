@@ -1,3 +1,4 @@
+import { OPENCLI_EXTRA_SPECS } from '../src/social/social-core.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -147,7 +148,7 @@ test('backend preference lists exactly the declared backends per platform', () =
 
 test('preference order puts scoped cookie backends before anonymous before optional-key', () => {
   assert.equal(SOCIAL_BACKEND_PREFERENCE.reddit[0], 'reddit-cookie');
-  assert.equal(SOCIAL_BACKEND_PREFERENCE.reddit[SOCIAL_BACKEND_PREFERENCE.reddit.length - 1], 'reddit-oauth');
+  assert.equal(SOCIAL_BACKEND_PREFERENCE.reddit[SOCIAL_BACKEND_PREFERENCE.reddit.length - 1], 'arctic-shift');
   assert.equal(SOCIAL_BACKEND_PREFERENCE.v2ex[0], 'v2ex-legacy-api');
 });
 
@@ -247,7 +248,7 @@ test('canonicalActionsFor lists canonical vocabulary without legacy spellings', 
   for (const legacy of ['feed', 'hot', 'popular', 'read', 'subreddit', 'all']) {
     assert.ok(!redditActions.includes(legacy), `reddit must not advertise legacy spelling ${legacy}`);
   }
-  assert.deepEqual([...canonicalActionsFor('linkedin')].sort(), ['get_feed', 'get_profile', 'get_user_posts', 'search']);
+  assert.deepEqual([...canonicalActionsFor('linkedin')].sort(), ['get_feed', 'get_profile', 'get_user_posts', 'search', ...OPENCLI_EXTRA_SPECS.linkedin!.map(spec=>spec.action)].sort());
 });
 
 // ── Capability lookup helpers ──
@@ -337,8 +338,8 @@ test('linkedin is an available OpenCLI Chrome-session channel with no cookie imp
   const linkedin = channelCapability('linkedin');
   assert.ok(linkedin);
   assert.equal(linkedin.availability, 'available');
-  assert.deepEqual([...canonicalActionsFor('linkedin')].sort(), ['get_feed', 'get_profile', 'get_user_posts', 'search']);
-  assert.deepEqual(linkedin.backends.map((backend) => backend.id), ['opencli']);
+  assert.deepEqual([...canonicalActionsFor('linkedin')].sort(), ['get_feed', 'get_profile', 'get_user_posts', 'search', ...OPENCLI_EXTRA_SPECS.linkedin!.map(spec=>spec.action)].sort());
+  assert.deepEqual(linkedin.backends.map((backend) => backend.id), ['opencli','opencli-extra']);
   const linkedinBackend = backendCapability('linkedin', 'opencli');
   assert.ok(linkedinBackend);
   assert.deepEqual([...linkedinBackend.actions].sort(), ['get_feed', 'get_profile', 'get_user_posts', 'search']);

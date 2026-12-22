@@ -1,3 +1,4 @@
+import { openCliExtraSpec } from '../../src/social/social-core.js';
 // Stage 2 worker tests for the V2EX social worker (fixture-driven, no network).
 //
 // Covers: plan declaration and auth-tier ordering (anonymous → api_key; no
@@ -112,7 +113,7 @@ test('every advertised v2ex action has at least one plan with a PAT present', as
     get_notifications: {},
   };
   const { worker, calls } = workerWithFetch(() => [], { pat: PAT });
-  for (const action of canonicalActionsFor('v2ex')) {
+  for (const action of canonicalActionsFor('v2ex').filter(action => !openCliExtraSpec('v2ex', action))) {
     const plans = await worker.plans(req(action, selectors[action] ?? {}), {});
     assert.ok(plans.length >= 1, `${action} must declare at least one plan`);
     for (const plan of plans) {
@@ -529,7 +530,7 @@ test('all advertised actions execute as GET-only requests to the fixed host with
     get_community_posts: { community: 'programmer' },
     get_notifications: {},
   };
-  for (const action of canonicalActionsFor('v2ex')) {
+  for (const action of canonicalActionsFor('v2ex').filter(action => !openCliExtraSpec('v2ex', action))) {
     const plans = await worker.plans(req(action, selectors[action] ?? {}), {});
     for (const plan of plans) {
       await plan.execute();
@@ -548,7 +549,7 @@ test('all advertised actions execute as GET-only requests to the fixed host with
 // ── Capability invariant ──
 
 test('v2exBackendCapabilities cover exactly the advertised canonical actions with correct auth tiers', () => {
-  const advertised = new Set(canonicalActionsFor('v2ex'));
+  const advertised = new Set(canonicalActionsFor('v2ex').filter(action => !openCliExtraSpec('v2ex',action)));
   const covered = new Set<string>();
   for (const capability of v2exBackendCapabilities) {
     assert.ok([V2EX_BACKEND_LEGACY, V2EX_BACKEND_V2].includes(capability.name));

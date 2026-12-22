@@ -583,6 +583,7 @@ export function renderSocialEntity(entity: SocialEntityV1, options?: { maxTextCh
     case 'social_reference': {
       const headline = boundedText(entity.title ?? entity.snippet ?? '', maxTextChars);
       lines.push(headline.length > 0 ? `[reference] ${headline}` : '[reference]');
+      if (entity.backend === 'opencli-extra' && entity.snippet) lines.push(boundedText(entity.snippet, maxTextChars));
       break;
     }
   }
@@ -608,7 +609,7 @@ export function renderSocialPage(page: SocialPageV1, options?: { maxTextChars?: 
   if (page.pagination.hasMore) footer.push('more results available (use nextCursor to continue)');
   else if (page.pagination.supported) footer.push(`${page.pagination.returned} of up to ${page.pagination.limit} results`);
   for (const warning of page.warnings) footer.push(`warning: ${warning}`);
-  if (page.partial) footer.push('partial: some upstream rows were dropped');
+  if (page.partial) footer.push('partial: upstream evidence or timeline coverage is incomplete');
   const body = sections.join('\n\n');
   const tail = footer.join('\n');
   if (body.length === 0 && tail.length === 0) return '(no results)';

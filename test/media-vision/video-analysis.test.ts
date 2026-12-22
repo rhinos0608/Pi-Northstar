@@ -157,3 +157,13 @@ test('video-analysis: synthesis configured without frames opt-in spawns zero yt-
   assert.equal(out.synthesized, true);
   assert.equal(out.keyframes, 0);
 });
+
+test('video-analysis: local selection describes keyframes without endpoint or synthesis',async()=>{
+  let local=0,external=0;
+  const env={PI_VISION_BACKEND:'local',PI_VISION_FETCH_VIDEO_FRAMES:'1',PI_VISION_OPENAI_COMPAT_BASE_URL:'https://example.com/v1',PI_VISION_OPENAI_COMPAT_MODEL:'m'};
+  const seams={env, transcript:async()=> 't',streamInfo:async()=>({}),keyframes:async()=>[frame(1000)],localDescribe:async()=>{local++;return 'red square';},openaiFetch:(async()=>{external++;throw Error('must not call');}) as never};
+  const a=await runFetchVideoAnalysis(YT_URL,seams);
+  assert.equal(a.keyframes,1);assert.match(a.text,/red square/);assert.equal(a.synthesized,false);
+  const b=await runFetchVideoAnalysis(YT_URL,{...seams,localDescribe:async()=>{throw Error('unavailable');}});
+  assert.equal(b.keyframes,0);assert.equal(b.synthesized,false);assert.equal(local,1);assert.equal(external,0);
+});

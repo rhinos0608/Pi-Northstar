@@ -28,13 +28,15 @@ export type BrowserAction =
   | 'get_title'
   | 'semanticAction'
   | 'job'
-  | 'batch';
+  | 'batch'
+  | 'set_viewport'
+  | 'set_media';
 
 export const BROWSER_ACTIONS: readonly BrowserAction[] = [
   'status', 'tabs', 'navigate', 'evaluate', 'text', 'html', 'screenshot',
   'click', 'type', 'scroll', 'close', 'cookies', 'set_cookies',
   'snapshot', 'fill', 'select', 'wait', 'get_url', 'get_title',
-  'semanticAction', 'job', 'batch',
+  'semanticAction', 'job', 'batch', 'set_viewport', 'set_media',
 ] as const;
 
 type ObserveWhat = 'status' | 'tabs' | 'get_url' | 'get_title' | 'text' | 'html' | 'snapshot' | 'screenshot';
@@ -629,6 +631,11 @@ export interface BrowserRequest {
   waitMs?: number;
   values?: string[];
   compact?: boolean;
+  width?: number;
+  height?: number;
+  scale?: number;
+  colorScheme?: 'light' | 'dark';
+  reducedMotion?: boolean;
   semanticAction?: SemanticActionRequest;
   job?: import('./browser-job.js').JobRequest;
   batch?: BatchRequest;
@@ -641,6 +648,7 @@ const BROWSER_ACTION_FIELDS: Record<BrowserAction, readonly string[]> = {
   close: [], cookies: ['urls'], set_cookies: ['cookies', 'urls'], snapshot: ['compact'],
   fill: ['selector', 'text'], select: ['selector', 'values'], wait: ['selector', 'text', 'waitMs'],
   get_url: [], get_title: [], semanticAction: ['semanticAction'], job: ['job'], batch: ['batch'],
+  set_viewport: ['width', 'height', 'scale'], set_media: ['colorScheme', 'reducedMotion'],
 };
 const BROWSER_REQUIRED_FIELDS: Partial<Record<BrowserAction, readonly string[]>> = {
   navigate: ['url'],
@@ -653,6 +661,7 @@ const BROWSER_REQUIRED_FIELDS: Partial<Record<BrowserAction, readonly string[]>>
   semanticAction: ['semanticAction'],
   job: ['job'],
   batch: ['batch'],
+  set_viewport: ['width', 'height'],
 };
 const BROWSER_KNOWN_FIELDS = new Set(Object.values(BROWSER_ACTION_FIELDS).flat());
 
@@ -664,7 +673,7 @@ function validateBrowserEnvelopeFields(raw: Record<string, unknown>, action: Bro
     if (!BROWSER_KNOWN_FIELDS.has(key)) throw new Error(`unknown field: ${key}`);
     if (!allowed.has(key as never)) {
       if (observeAlias && (key === 'selector' || key === 'compact')) throw new Error(`${key} is not allowed for observe what '${action}'`);
-      throw new Error(`field '${key}' is not allowed for browser action '${action}'`);
+      throw new Error(`field '${key}' is not allowed for browser action '${action}'${key === 'waitMs' && action === 'navigate' ? '; navigate with url only, then call action:wait separately' : ''}`);
     }
   }
 }
@@ -688,7 +697,7 @@ export function validateBrowserRequest(raw: Record<string, unknown>): BrowserReq
     if (typeof value !== 'string') throw new Error(`${key} must be a string`);
     return key === 'url' ? value.trim() : value;
   };
-  const numberField = (key: 'x'|'y'|'waitMs'): number | undefined => {
+  const numberField = (key: 'x'|'y'|'waitMs'|'width'|'height'|'scale'): number | undefined => {
     const value = raw[key];
     if (value === undefined) return undefined;
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${key} must be a finite number`);
@@ -702,6 +711,33 @@ export function validateBrowserRequest(raw: Record<string, unknown>): BrowserReq
   const x = numberField('x'); if (x !== undefined) request.x = x;
   const y = numberField('y'); if (y !== undefined) request.y = y;
   const waitMs = numberField('waitMs'); if (waitMs !== undefined) request.waitMs = waitMs;
+  for (const key of ['width', 'height'] as const) {
+    const value = numberField(key);
+    if (value !== undefined) {
+      if (!Number.isInteger(value) || value < 1 || value > 8000) throw new Error(`${key} must be an integer from 1 to 8000`);
+      request[key] = value;
+    }
+  }
+  const scale = numberField('scale');
+  if (scale !== undefined) {
+    if (scale < 0.5 || scale > 4) throw new Error('scale must be between 0.5 and 4');
+    request.scale = scale;
+  }
+  if (request.width !== undefined && request.height !== undefined &&
+      Math.max(request.width, request.height) * (scale ?? 1) > 8000) {
+    throw new Error('scaled viewport dimensions must not exceed 8000 pixels');
+  }
+  if (raw.colorScheme !== undefined) {
+    if (raw.colorScheme !== 'light' && raw.colorScheme !== 'dark') throw new Error('colorScheme must be light or dark');
+    request.colorScheme = raw.colorScheme;
+  }
+  if (raw.reducedMotion !== undefined) {
+    if (raw.reducedMotion !== true) throw new Error('reducedMotion must be true; omit it for default motion');
+    request.reducedMotion = true;
+  }
+  if (action === 'set_media' && request.colorScheme === undefined && !request.reducedMotion) {
+    throw new Error('colorScheme or reducedMotion:true is required');
+  }
   if (raw.urls !== undefined) {
     if (!Array.isArray(raw.urls) || !raw.urls.every((u): u is string => typeof u === 'string')) throw new Error('urls must be an array of strings');
     request.urls = [...raw.urls];

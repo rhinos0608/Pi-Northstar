@@ -430,3 +430,10 @@ test("social.read without a canonical envelope fails malformed_upstream", async 
     setSocialReadExecutor(undefined);
   }
 });
+
+test('partial social reads preserve evidence completeness notes across the command boundary', () => {
+  const envelope = { ...envelopeFor('partial'), notes: ['Timeline completeness is unknown'] };
+  const result = mapSocialReadCommandResult(envelope, ctx());
+  assert.equal(result.outcome, 'partial');
+  assert.deepEqual((result.data as { notes: string[] }).notes, envelope.notes);
+});

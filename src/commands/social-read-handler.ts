@@ -15,6 +15,7 @@ import {
   type SocialPlatform,
 } from '../social/social-contract.js';
 import type { NorthstarCommandResultV1 } from './command-result.js';
+import { validateCommandResult } from './command-result.js';
 import type { CommandContext } from './command-context.js';
 import { attachExternalCommandFailure, cleanCommandString, commandFailure, mapExternalCommandResult } from './external-command-result.js';
 
@@ -113,11 +114,20 @@ export function mapSocialReadCommandResult(
   envelope: NorthstarResultV1,
   context: CommandContext,
 ): NorthstarCommandResultV1 {
-  return mapExternalCommandResult(envelope, context, {
+  const result = mapExternalCommandResult(envelope, context, {
     commandId: SOCIAL_READ_COMMAND,
     category: 'social',
     fallbackSource: 'social',
   });
+  if ((result.outcome === 'partial' || result.outcome === 'degraded') && envelope.notes.length > 0) {
+    const withNotes = { ...result, data: { ...envelope.data, notes: envelope.notes.slice(0, 32).map(note => note.slice(0, 512)) } };
+    const check = validateCommandResult(withNotes);
+    if (check.ok) return withNotes;
+    // Notes that exceed the declared data bound must not silently replace a
+    // validated result; keep the validated mapping instead.
+    return result;
+  }
+  return result;
 }
 
 /** Terminal failures stay terminal; only SocialError retryables may retry. */

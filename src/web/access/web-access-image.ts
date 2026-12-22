@@ -10,6 +10,7 @@
 // labeled with the vision tier that produced it.
 
 import { acquireAsset, type AssetAcquireDeps } from '../../assets/asset-acquire.js';
+import { describeLocalVision, LOCAL_VISION_TIER } from '../../media-vision/local-vision.js';
 import { resolveVisionEligibilityFromEnv } from '../../media-vision/eligibility.js';
 import {
   createOpenAICompatibleVisionTransport,
@@ -46,6 +47,8 @@ export interface FetchedRemoteImage {
 }
 
 export interface ImageDescribeSeams {
+  describeWithLocal?: ((input: { bytes: Uint8Array; mime: string }) => Promise<string | undefined>) | undefined;
+  signal?: AbortSignal | undefined;
   /** Test seam: replaces the OpenAI-compatible transport describe call. */
   describeWithOpenAI?:
     | ((input: { bytes: Uint8Array; mime: string; modelId: string }) => Promise<string | undefined>)
@@ -122,6 +125,13 @@ export async function describeFetchedImage(
   const sniffed = sniffImageMime(bytes);
   if (sniffed === undefined || sniffed !== mime) return undefined;
   const tiers = resolveVisionEligibilityFromEnv(env);
+  if (tiers.includes(LOCAL_VISION_TIER)) {
+    try {
+      const text = seams.describeWithLocal !== undefined ? await seams.describeWithLocal({bytes,mime}) : await describeLocalVision(bytes,mime,IMAGE_DESCRIBE_PROMPT,env,seams.signal);
+      if (text?.trim()) return {tier:LOCAL_VISION_TIER,text:boundDescription(text.trim())};
+    } catch(error) { if (seams.signal?.aborted) throw error; }
+    return undefined; // local selection is fail-closed, never send bytes elsewhere
+  }
   if (tiers.includes('openai-compatible')) {
     const config = resolveOpenAICompatibleVisionConfig(env);
     const modelId = config?.modelIds[0];

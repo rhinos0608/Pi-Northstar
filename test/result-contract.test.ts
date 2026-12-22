@@ -273,3 +273,8 @@ test('cursor state rejects non-scalar values (no nested objects or URLs)', () =>
     (error: unknown) => error instanceof ResultContractError && error.code === 'invalid_input',
   );
 });
+
+test('explicit incomplete coverage is partial with evidence and degraded without it', () => {
+  assert.equal(computeStatus({ entityCount: 1, errorCount: 0, invalidCount: 0, degraded: false, partial: true }), 'partial');
+  assert.equal(computeStatus({ entityCount: 0, errorCount: 0, invalidCount: 0, degraded: false, partial: true }), 'degraded');
+});

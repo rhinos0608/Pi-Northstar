@@ -397,6 +397,8 @@ export class AgentBrowserAdapter {
       semanticAction: (req, options) => this.handleSemanticAction(req, options),
       job: (req, options) => this.handleJob(req, options),
       batch: (req, options) => this.handleBatch(req, options),
+      set_viewport: (req, options) => this.handleEmulation(req, options),
+      set_media: (req, options) => this.handleEmulation(req, options),
     };
     return handlers[action];
   }
@@ -489,6 +491,18 @@ export class AgentBrowserAdapter {
     }
   }
 
+  private async handleEmulation(request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
+    if (!this.hasActiveSession() || !this.domainsFrozen) {
+      return jsonTextResult({ ok: false, error: 'Navigate to a URL before changing browser emulation' });
+    }
+    const args = request.action === 'set_viewport'
+      ? ['set', 'viewport', String(request.width), String(request.height), ...(request.scale === undefined ? [] : [String(request.scale)])]
+      : ['set', 'media', ...(request.colorScheme ? [request.colorScheme] : []), ...(request.reducedMotion ? ['reduced-motion'] : [])];
+    const result = await runCommand(args, this.mergeOptions(options));
+    if (result.success) this.pageState.invalidate(this.session.namespace, 'navigation');
+    return jsonTextResult(result.success ? { ok: true } : { ok: false, error: sanitizeErrorMessage(result.error ?? 'Command failed') });
+  }
+
   private async handleNavigate(request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
     if (!request.url) return this.openBlank(options);
     if (this.loopbackMode) return this.navigateLoopbackTarget(request.url, options);
@@ -522,6 +536,7 @@ export class AgentBrowserAdapter {
     const pendingLoopbackHost = stripIpv6Brackets(loopbackPolicy.hostname);
     await this.ensureSession(options);
     const merged = this.mergeOptions(options);
+    if (!this.domainsFrozen) merged.allowedDomains = [pendingLoopbackHost];
     const result = await runCommand(['open', loopbackPolicy.navigationUrl], merged);
     if (result.success) {
       if (!this.domainsFrozen) {
@@ -544,6 +559,8 @@ export class AgentBrowserAdapter {
     await this.ensureSession(options);
     const merged = this.mergeOptions(options);
 
+    // Apply the staged host before launching; committing it later must not relaunch the browser.
+    if (preflight.pendingHostname) merged.allowedDomains = [preflight.pendingHostname];
     // Use 'open' command (not 'navigate')
     const result = await runCommand(['open', finalUrl], merged);
     if (result.success) {
@@ -619,17 +636,25 @@ export class AgentBrowserAdapter {
     const result = await runCommand(['read', '--json'], merged);
     if (!result.success) {
       const fallback = await runCommand(['eval', 'document.body.innerText'], merged);
-      return textResult(String(fallback.data ?? ''), { raw: fallback.data });
+      if (!fallback.success) return jsonTextResult({ ok: false, error: sanitizeErrorMessage(fallback.error ?? 'Page text read failed') });
+      const data = fallback.data as {result?: unknown} | undefined;
+      const value = data?.result ?? fallback.data;
+      return textResult(typeof value === 'string' ? value : JSON.stringify(value ?? ''), { raw: fallback.data });
     }
-    const data = result.data as { text?: string } | undefined;
-    return textResult(data?.text ?? String(result.data ?? ''), { raw: result.data });
+    const data = result.data as { content?: string; text?: string } | undefined;
+    // `read --json` returns the page text under `content`; tolerate legacy `text`.
+    return textResult(data?.content ?? data?.text ?? (typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '')), { raw: result.data });
   }
 
   private async handleHtml(_request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
     await this.ensureSession(options);
     const merged = this.mergeOptions(options);
     const result = await runCommand(['eval', 'document.documentElement.outerHTML'], merged);
-    return textResult(String(result.data ?? ''), { raw: result.data });
+    if (!result.success) return jsonTextResult({ ok: false, error: sanitizeErrorMessage(result.error ?? 'HTML read failed') });
+    // eval results are wrapped in the --json envelope under `result`.
+    const data = result.data as { result?: unknown } | undefined;
+    const value = data?.result ?? result.data;
+    return textResult(typeof value === 'string' ? value : JSON.stringify(value ?? ''), { raw: result.data });
   }
 
   private async handleScreenshot(_request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
@@ -813,7 +838,9 @@ export class AgentBrowserAdapter {
     const result = await runCommand(['eval', READ_VIEWPORT_EXPR], merged);
     if (!result.success) return undefined;
     try {
-      return JSON.parse(String(result.data)) as ViewportPosition;
+      // Unwrap the --json envelope before parsing the evaluated expression value.
+      const data = result.data as { result?: unknown } | undefined;
+      return JSON.parse(String(data?.result ?? result.data)) as ViewportPosition;
     } catch {
       return undefined;
     }
@@ -823,7 +850,8 @@ export class AgentBrowserAdapter {
     const result = await runCommand(['eval', OVERLAY_SIGNATURE_EXPR], merged);
     if (!result.success) return undefined;
     try {
-      return JSON.parse(String(result.data)) as OverlaySignature;
+      const data = result.data as { result?: unknown } | undefined;
+      return JSON.parse(String(data?.result ?? result.data)) as OverlaySignature;
     } catch {
       return undefined;
     }
@@ -962,7 +990,9 @@ export class AgentBrowserAdapter {
     if (!scoped.success) return jsonTextResult({ ok: false, error: sanitizeErrorMessage(scoped.error ?? 'Command failed') });
     const snippet = await runCommand(['get', 'text', selector], merged);
     if (!snippet.success) return jsonTextResult({ ok: false, error: sanitizeErrorMessage(snippet.error ?? 'Command failed') });
-    const haystack = snippetTextFromData(snippet.data);
+    // `get text --json` places the element text under `text`; never test the whole envelope.
+    const snippetData = snippet.data as { text?: unknown } | undefined;
+    const haystack = typeof snippetData?.text === 'string' ? snippetData.text : snippetTextFromData(snippet.data);
     return jsonTextResult(haystack.includes(text) ? { ok: true } : { ok: false, error: `text not found in element ${selector}` });
   }
 
@@ -1040,7 +1070,8 @@ export class AgentBrowserAdapter {
     if (!result.success) {
       return jsonTextResult({ ok: false, error: sanitizeErrorMessage(result.error ?? 'Command failed') });
     }
-    return textResult(String(result.data ?? ''), { raw: result.data });
+    const data = result.data as {url?: string} | undefined;
+    return textResult(data?.url ?? (typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '')), { raw: result.data });
   }
 
   private async handleGetTitle(options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
@@ -1050,7 +1081,8 @@ export class AgentBrowserAdapter {
     if (!result.success) {
       return jsonTextResult({ ok: false, error: sanitizeErrorMessage(result.error ?? 'Command failed') });
     }
-    return textResult(String(result.data ?? ''), { raw: result.data });
+    const data = result.data as {title?: string} | undefined;
+    return textResult(data?.title ?? (typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '')), { raw: result.data });
   }
 
   // ── Component 9: semanticAction ──
@@ -1239,6 +1271,7 @@ export class AgentBrowserAdapter {
 
     await this.ensureSession(options);
     const merged = this.mergeOptions(options);
+    if (stagedHost) merged.allowedDomains = [stagedHost];
 
     const stdinCmds = this.batchStdinCommands(batch, normalizedUrls);
     // Dispatch incrementally, split at navigation boundaries: a successful

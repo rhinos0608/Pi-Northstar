@@ -36,20 +36,20 @@ export function buildWebSearchParameters(): TSchema {
     query: Type.Optional(Type.String({
       minLength: 1,
       maxLength: MAX_WEB_QUERY_LENGTH,
-      description: 'Single search query. Provide exactly one of query or queries.',
+      description: "Single query.",
     })),
     queries: Type.Optional(Type.Array(
       Type.String({ minLength: 1, maxLength: MAX_WEB_QUERY_LENGTH }),
       {
         minItems: 1,
         maxItems: WEB_SEARCH_MAX_BATCH_QUERIES,
-        description: 'Batch of 1..8 search queries. Provide exactly one of query or queries.',
+        description: "Batch of 1–8 queries.",
       },
     )),
     limit: Type.Optional(Type.Integer({
       minimum: 1,
       maximum: GITHUB_SEARCH_PER_PAGE_MAX,
-      description: 'Max results. Plain web search: 1..20 (default 8). category:"research": 1..30 (default 12). category:"github": repositories/code 1..50 (default 20), trending 1..25 (default 10). Runtime enforces the category cap.',
+      description: "Plain web search: 1..20 (8), research 1..30 (12), GitHub repositories/code 1..50 (20), trending 1..25 (10).",
     })),
     yearFrom: Type.Optional(Type.Integer({
       minimum: WEB_PROVIDER_MIN_YEAR_FROM,
@@ -67,10 +67,10 @@ export function buildWebSearchParameters(): TSchema {
       description: "Domain allow/exclude list for plain web search; '-host' excludes.",
     })),
     category: Type.Optional(StringEnum(SEARCH_CATEGORY_NAMES, {
-      description: 'Optional result category. Use "research" for the academic/public-data source set; use "github" for GitHub discovery via githubScope (repositories/code/trending).',
+      description: "Academic/public data or GitHub discovery.",
     })),
     githubScope: Type.Optional(StringEnum(['repositories', 'code', 'trending'], {
-      description: 'GitHub discovery scope. Requires category:"github". Default repositories. code requires a GitHub token; trending requires query exactly "trending" (daily window) and rejects cursors.',
+      description: "Requires category:\"github\". Default repositories. Code needs token. Trending requires query trending (daily, no cursor).",
     })),
     source: Type.Optional(StringEnum(['all', ...researchSourceIds()], {
       description: 'Research-only source pin. Requires category:"research".',
@@ -78,7 +78,7 @@ export function buildWebSearchParameters(): TSchema {
     cursor: Type.Optional(Type.String({
       minLength: 1,
       maxLength: WEB_MAX_CURSOR_LENGTH,
-      description: 'Opaque selector-bound continuation cursor. Research: requires category:"research", a single query, and one exact source (not "all"). GitHub: requires category:"github" with githubScope repositories/code and a single query (trending rejects cursors).',
+      description: "Opaque selector-bound continuation: single query + category:\"research\" with exact source (not all) or category:\"github\" with repositories/code scope. trending rejects cursors.",
     })),
     knowledge: Type.Optional(Type.Object({
       entities: Type.Optional(Type.Boolean()),
@@ -89,11 +89,11 @@ export function buildWebSearchParameters(): TSchema {
     }, {
       minProperties: 1,
       additionalProperties: false,
-      description: 'Optional knowledge composition over plain web results. Not supported with category:"research"; at least one flag must be true at runtime.',
+      description: "Plain only. Enable ≥1 flag.",
     })),
   }, {
     additionalProperties: false,
-    description: 'Flat web search request. Exactly one of query or queries is required. Research-only combinations are validated at runtime.',
+    description: "Exactly one of query or queries.",
   });
 }
 
@@ -235,12 +235,12 @@ import {
 
 // Selector/cursor length bounds canonical in social-contract.ts (single source of truth).
 const SELECTOR_DESCRIPTIONS: Record<SocialSelectorField, string> = {
-  query: 'Platform search query (required direct input; never derived from a URL).',
-  postId: 'Post or note id directly, or a canonical URL deriving it (at least one required; enforced at runtime).',
+  query: "Required for search. No URL inference.",
+  postId: "Post/note ID or canonical URL.",
   commentId: 'commentId direct; Reddit canonical URL can derive it; Twitter requires direct commentId',
-  user: 'User handle directly, or a canonical URL deriving it (at least one required; enforced at runtime).',
-  community: 'Community selector directly, or a canonical URL deriving it (at least one required; enforced at runtime).',
-  topic: 'Topic id directly, or a canonical URL deriving it (at least one required; enforced at runtime).',
+  user: "Handle or canonical URL.",
+  community: "Community or canonical URL.",
+  topic: "Topic ID or canonical URL.",
 };
 
 function socialActionSelectorField(field: SocialSelectorField): TSchema {
@@ -270,7 +270,7 @@ export function buildSocialParameters(): TSchema {
   }
   return Type.Object({
     platform: StringEnum([...SOCIAL_PLATFORMS], { description: 'Social platform.' }),
-    action: StringEnum([...SOCIAL_ACTIONS], { description: 'Canonical read-only social action.' }),
+    action: StringEnum([...SOCIAL_ACTIONS], { description: 'Supported by platform (restore get_ except search, search_jobs, search_salesnav): ' + SOCIAL_PLATFORMS.map(p => p + ': ' + canonicalActionsFor(p).map(action => action.replace(/^get_/, '')).join(',')).join('; ') }),
     query: Type.Optional(socialActionSelectorField('query')),
     postId: Type.Optional(socialActionSelectorField('postId')),
     commentId: Type.Optional(socialActionSelectorField('commentId')),
@@ -279,7 +279,7 @@ export function buildSocialParameters(): TSchema {
     topic: Type.Optional(socialActionSelectorField('topic')),
     url: Type.Optional(Type.String({
       minLength: 1,
-      description: 'Canonical platform URL that may derive post/user/community/topic selectors. Never derives search query.',
+      description: "May supply post/user/community/topic, never query.",
     })),
     limit: Type.Optional(Type.Integer({
       minimum: 1,
@@ -296,12 +296,12 @@ export function buildSocialParameters(): TSchema {
       : Type.Optional(Type.String()),
     timeRange: Type.Optional(Type.String({ minLength: 1, description: 'Time filter where supported; platform-specific shape enforced at runtime.' })),
     feedVariant: feedVariantValues.size > 0
-      ? Type.Optional(StringEnum([...feedVariantValues], { description: 'Feed variant where supported; runtime enforces platform/action subset.' }))
+      ? Type.Optional(StringEnum([...feedVariantValues], { description: "twitter get_feed: for-you/following. reddit get_feed: popular/all, get_trending: hot. xiaohongshu get_notifications: mentions/likes/connections. Omit elsewhere. Facebook defaults home, use get_user_posts + user/profile URL for pages." }))
       : Type.Optional(Type.String()),
     includeReplies: Type.Optional(Type.Boolean({ description: 'Include nested replies where supported.' })),
   }, {
     additionalProperties: false,
-    description: 'Flat social request. Runtime enforces platform/action compatibility, required selectors, URL derivation, and action-specific fields.',
+    description: "Only supported platform/action/selector combinations.",
   });
 }
 
@@ -331,9 +331,9 @@ import {
 function semanticActionBranches(): TSchema[] {
   const query = Type.String({ minLength: 1, maxLength: MAX_BROWSER_TEXT_LENGTH });
   const exact = Type.Optional(Type.Boolean());
-  const value = Type.String({ maxLength: MAX_BROWSER_TEXT_LENGTH, description: 'Fill text; required when verb is fill.' });
-  const index = Type.Integer({ minimum: 0, description: 'Element index; required when locator is nth.' });
-  const name = Type.String({ minLength: 1, maxLength: MAX_BROWSER_TEXT_LENGTH, description: 'Accessible name; only allowed when locator is role.' });
+  const value = Type.String({ maxLength: MAX_BROWSER_TEXT_LENGTH, description: "Required for fill." });
+  const index = Type.Integer({ minimum: 0, description: "Required for nth." });
+  const name = Type.String({ minLength: 1, maxLength: MAX_BROWSER_TEXT_LENGTH, description: "Role only: accessible name." });
   const otherVerbs = SEMANTIC_VERBS.filter((verb) => verb !== 'fill');
   const nonNthLocators = SEMANTIC_LOCATORS.filter((locator) => locator !== 'nth' && locator !== 'role');
   const nthVerb = (verbName: string): TSchema =>
@@ -341,13 +341,13 @@ function semanticActionBranches(): TSchema[] {
   const roleVerb = (verbName: string): TSchema =>
     Type.Object({ locator: Type.Literal('role'), query, verb: Type.Literal(verbName), name: Type.Optional(name), exact }, { additionalProperties: false });
   const otherVerb = (verbName: string): TSchema =>
-    Type.Object({ locator: StringEnum(nonNthLocators, { description: 'Semantic element locator.' }), query, verb: Type.Literal(verbName), exact }, { additionalProperties: false });
+    Type.Object({ locator: StringEnum(nonNthLocators, { description: "Element locator." }), query, verb: Type.Literal(verbName), exact }, { additionalProperties: false });
   return [
     Type.Object({ locator: Type.Literal('nth'), query, index, verb: Type.Literal('fill'), value, exact }, { additionalProperties: false }),
     ...otherVerbs.map(nthVerb),
     Type.Object({ locator: Type.Literal('role'), query, verb: Type.Literal('fill'), value, name: Type.Optional(name), exact }, { additionalProperties: false }),
     ...otherVerbs.map(roleVerb),
-    Type.Object({ locator: StringEnum(nonNthLocators, { description: 'Semantic element locator.' }), query, verb: Type.Literal('fill'), value, exact }, { additionalProperties: false }),
+    Type.Object({ locator: StringEnum(nonNthLocators, { description: "Element locator." }), query, verb: Type.Literal('fill'), value, exact }, { additionalProperties: false }),
     ...otherVerbs.map(otherVerb),
   ];
 }
@@ -395,13 +395,18 @@ export function buildBrowserParameters(): TSchema {
     urls: Type.Optional(Type.Array(Type.String())),
     cookies: Type.Optional(Type.Array(Type.Any(), { maxItems: MAX_COOKIES })),
     values: Type.Optional(Type.Array(Type.String({ maxLength: MAX_BROWSER_TEXT_LENGTH }), { minItems: 1, maxItems: MAX_SELECT_VALUES })),
-    waitMs: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_MS })),
+    waitMs: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_MS, description: "wait only. Navigate with url alone, then wait/observe separately." })),
+    width: Type.Optional(Type.Integer({ minimum: 1, maximum: 8000, description: 'CSS viewport width for set_viewport.' })),
+    height: Type.Optional(Type.Integer({ minimum: 1, maximum: 8000, description: 'CSS viewport height for set_viewport.' })),
+    scale: Type.Optional(Type.Number({ minimum: 0.5, maximum: 4, description: 'Optional device pixel ratio for set_viewport.' })),
+    colorScheme: Type.Optional(StringEnum(['light', 'dark'], { description: 'Color preference for set_media.' })),
+    reducedMotion: Type.Optional(Type.Literal(true, { description: 'Enable reduced motion for set_media. Omit for default motion.' })),
     semanticAction: Type.Optional(Type.Union(semanticActionBranches())),
     job: Type.Optional(job),
     batch: Type.Optional(batch),
   }, {
     additionalProperties: false,
-    description: 'Flat browser request. Provide either op:"observe" with what, or action with that action\'s fields. Runtime policy enforces requiredness and sensitive gates.',
+    description: "op:observe + what OR action + its fields.",
   });
 }
 
@@ -439,12 +444,12 @@ function kgEnhanceModifiers(): Record<string, TSchema> {
 export function buildKgParameters(): TSchema {
   const properties: Record<string, TSchema> = {
     action: StringEnum(['search', 'enhance', 'analyze_text'], { description: 'Knowledge operation.' }),
-    query: Type.Optional(Type.String({ minLength: 1, description: 'Entity-returning DQL query. Required for action:"search".' })),
+    query: Type.Optional(Type.String({ minLength: 1, description: "Required search DQL, e.g. type:Person name:\"Ada Lovelace\"." })),
     language: Type.Optional(Type.Union([
       Type.Literal('dql'),
       Type.Literal('auto'),
       Type.String({ pattern: '^[a-z]{2}$', minLength: 2, maxLength: 2 }),
-    ], { description: 'search uses dql; analyze_text uses auto or ISO 639-1. Runtime enforces the action-specific subset.' })),
+    ], { description: "search: dql. analyze_text: auto or ISO 639-1." })),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: 'Search result limit 1..50.' })),
     cursor: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_KG_CURSOR_LENGTH, description: 'Search cursor only.' })),
     type: Type.Optional(StringEnum(['Person', 'Organization'], { description: 'Entity type for action:"enhance".' })),
@@ -458,12 +463,12 @@ export function buildKgParameters(): TSchema {
   for (const field of KG_PERSON_SELECTORS) {
     properties[field] = Type.Optional(Type.String({
       minLength: 1,
-      description: `Enhance selector: ${field}. Person-only selectors reject for Organization at runtime.`,
+      description: ['employer','title','school'].includes(field) ? 'Person enhance only.' : 'Enhance selector.',
     }));
   }
   return Type.Object(properties, {
     additionalProperties: false,
-    description: 'Flat kg request. Runtime enforces action-specific requiredness, selector rules, and Person/Organization field restrictions.',
+    description: "Use only action-specific fields.",
   });
 }
 
@@ -480,21 +485,21 @@ export function buildFetchParameters(): TSchema {
     urls: Type.Optional(Type.Array(liveUrl('HTTP(S)/GitHub asset URL.'), {
       minItems: 1,
       maxItems: 8,
-      description: 'Per-URL reads 1..8 in input order. Mutually exclusive with url/responseId.',
+      description: "1–8 URLs in input order.",
     })),
     siteMap: Type.Optional(Type.Literal(true, { description: 'With url, discover same-origin URLs instead of reading page content.' })),
     query: Type.Optional(Type.String({ minLength: 1, description: 'Readable extraction query, or sitemap URL ranking query.' })),
     topK: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: 'Readable extraction top chunks, max 20.' })),
     maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: 50000, description: 'Readable-mode output cap, max 50000.' })),
     mode: Type.Optional(StringEnum(['readable', 'raw', 'answer'], {
-      description: 'Read mode for url/urls only. Default readable. answer requires prompt; raw forbids query/topK/maxChars/prompt.',
+      description: "url/urls default readable. Raw excludes query/topK/maxChars/prompt.",
     })),
     prompt: Type.Optional(Type.String({
       minLength: 1,
       maxLength: FETCH_ANSWER_PROMPT_MAX_CHARS,
-      description: 'Question for mode:"answer"; required only in answer mode.',
+      description: "Required iff answer.",
     })),
-    maxPages: Type.Optional(Type.Integer({ minimum: 1, maximum: 25, description: 'Sitemap page cap, max 25; valid only with siteMap:true.' })),
+    maxPages: Type.Optional(Type.Integer({ minimum: 1, maximum: 25, description: "siteMap:true only." })),
     responseId: Type.Optional(Type.String({ minLength: 1, description: 'Cached corpus id for retrieve/claim-check; no network.' })),
     sourceIds: Type.Optional(Type.Array(Type.String(), { maxItems: 32, description: 'Optional cached source subset.' })),
     offset: Type.Optional(Type.Integer({ minimum: 0, description: 'Cached retrieve offset.' })),
@@ -503,10 +508,10 @@ export function buildFetchParameters(): TSchema {
     claims: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
       minItems: 1,
       maxItems: 20,
-      description: 'Cached claim verification, 1..20 claims. Requires responseId.',
+      description: "Verify 1–20 claims via responseId.",
     })),
   }, {
     additionalProperties: false,
-    description: 'Flat fetch request. Choose exactly one locator family: url, urls, or responseId. Runtime enforces read/sitemap/retrieve/claim-check field combinations.',
+    description: "Choose only url, urls or responseId.",
   });
 }

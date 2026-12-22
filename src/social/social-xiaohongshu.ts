@@ -38,7 +38,7 @@ import {
 } from './social-contract.js';
 import { normalizeXiaohongshuPayload } from './social-xiaohongshu-normalize.js';
 import { buildPythonChildEnvironment } from '../process/python-child-env.js';
-import { openCliChildEnv } from './social-opencli.js';
+import { openCliChildEnv, unwrapOpenCliPayload } from './social-opencli.js';
 import { redactCliDiagnostics, requireCliPositional } from './social-cli-safety.js';
 
 // ── Runner seam ──
@@ -335,8 +335,10 @@ export function createXiaohongshuWorker(options: XiaohongshuWorkerOptions = {}):
           throw new SocialError('malformed_upstream', `${backend}: empty stdout on exit 0`, { platform: 'xiaohongshu', backend });
         }
         try {
-          return JSON.parse(output) as unknown;
+          const parsed: unknown = JSON.parse(output);
+          return backend === OPENCLI_BACKEND ? unwrapOpenCliPayload(parsed, 'xiaohongshu', backend, sensitiveEnvValues) : parsed;
         } catch (error) {
+          if (error instanceof SocialError) throw error;
           throw new SocialError('malformed_upstream', `${backend}: stdout is not valid JSON`, { platform: 'xiaohongshu', backend, cause: error });
         }
       },

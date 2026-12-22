@@ -263,7 +263,7 @@ test('runSitemap embedding failure falls back to BM25 with no log text', async (
   try {
     const out = await runSitemap(ROOT, {
       query: 'sitemap api map endpoint',
-      env: { ...ENV, EMBEDDING_SIDECAR_BASE_URL: 'http://127.0.0.1:1' },
+      env: { ...ENV, PI_SEARCH_EMBEDDING_BACKEND: 'sidecar', EMBEDDING_SIDECAR_BASE_URL: 'http://127.0.0.1:1' },
       lookup: publicLookup,
     });
     assert.equal(out.ranking, 'bm25');

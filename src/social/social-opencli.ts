@@ -13,6 +13,8 @@
 // It still gets a sanitized allowlisted environment (openCliChildEnv) so stored
 // cookies, API keys, and tokens never reach the subprocess.
 
+import { createHash } from 'node:crypto';
+import { OPENCLI_EXTRA_SPECS, openCliExtraSpec, SOCIAL_PLATFORMS } from './social-core.js';
 import { spawnCliCommand } from '../process/cli-command.js';
 import { redactCliDiagnostics, requireCliPositional } from './social-cli-safety.js';
 import {
@@ -69,11 +71,19 @@ export const OPENCLI_FACEBOOK_CAPABILITY: BackendCapability = {
   operations: [
     operation('search', ['search'], ['query']),
     operation('get_profile', ['profile'], ['user']),
-    operation('get_feed', ['feed'], []),
+    operation('get_user_posts', ['atlas-user-posts'], ['user'], 50),
+    operation('get_feed', ['feed'], [], 50),
     operation('get_notifications', ['notifications'], []),
-    // OpenCLI groups is an account-owned listing; the community selector is
-    // not applied upstream. Declared because it is the only verified command.
-    operation('get_community', ['groups'], ['community']),
+    operation('get_community', ['atlas-group'], ['community']),
+    operation('get_community_posts', ['atlas-group-posts'], ['community'], 50),
+    operation('get_post', ['atlas-post'], ['postId']),
+    operation('get_groups', ['groups'], []),
+    operation('get_events', ['events'], []),
+    operation('get_friend_suggestions', ['friends'], []),
+    operation('get_memories', ['memories'], []),
+    operation('get_marketplace_inbox', ['marketplace-inbox'], []),
+    operation('get_marketplace_listings', ['marketplace-listings'], []),
+    operation('get_self_profile', ['whoami'], []),
   ],
 };
 
@@ -258,12 +268,49 @@ function mapOpenCliArgs(request: SocialRequest): string[] | null {
           return ['opencli', site, 'search', requireSelector(request, 'query'), '--limit', limit];
         case 'get_profile':
           return ['opencli', site, 'profile', requireSelector(request, 'user')];
+        case 'get_user_posts': {
+          const user = requireSelector(request, 'user');
+          if (!/^[A-Za-z0-9][A-Za-z0-9.]{0,149}$/.test(user) || /^(groups|people|marketplace|watch|reels|stories|events|pages|friends|messages|notifications|settings|login|signup|help|search|home|explore|videos|photos|gaming|memories|saved|jobs|ads|feeds|me|share|l.php|login.php|watch.php|privacy|terms)$/i.test(user)) {
+            throw new SocialError('invalid_request', 'invalid Facebook profile identifier', { platform: site });
+          }
+          return ['opencli', site, 'atlas-user-posts', user, '--limit', limit];
+        }
         case 'get_feed':
           return ['opencli', site, 'feed', '--limit', limit];
         case 'get_notifications':
           return ['opencli', site, 'notifications', '--limit', limit];
         case 'get_community':
-          return ['opencli', site, 'groups', '--limit', limit];
+        case 'get_community_posts': {
+          const raw = requireCliPositional(request.community, 'community', site);
+          let group = raw;
+          if (/^https?:/.test(raw)) {
+            let u: URL;
+            try { u = new URL(raw); } catch { throw new SocialError('invalid_request', 'invalid facebook group URL', { platform: site }); }
+            const m = /^\/groups\/([\w.-]+)\/?$/.exec(u.pathname);
+            if (!['facebook.com','www.facebook.com','m.facebook.com'].includes(u.hostname) || u.username || u.password || u.port || !m) throw new SocialError('invalid_request', 'invalid facebook group URL', { platform: site });
+            group = m[1]!;
+          }
+          if (!/^[\w.-]{1,150}$/.test(group)) throw new SocialError('invalid_request','invalid facebook group identifier',{platform:site});
+          return ['opencli', site, request.action === 'get_community' ? 'atlas-group' : 'atlas-group-posts', group, '--limit', limit];
+        }
+        case 'get_post': {
+          const id = requireCliPositional(request.postId, 'postId', site);
+          if (!/^[\w.-]+$/.test(id)) throw new SocialError('invalid_request','invalid facebook post identifier',{platform:site});
+          if (request.url) {
+            let u: URL;
+            try { u = new URL(request.url); } catch { throw new SocialError('invalid_request','Facebook postId and URL disagree',{platform:site}); }
+            const urlId = u.searchParams.get('story_fbid') ?? u.pathname.replace(/\/+$/, '').split('/').pop();
+            if (urlId !== id) throw new SocialError('invalid_request','Facebook postId and URL disagree',{platform:site});
+          }
+          return ['opencli', site, 'atlas-post', request.url ?? `https://www.facebook.com/posts/${id}`, '--limit', '1'];
+        }
+        case 'get_groups': return ['opencli', site, 'groups', '--limit', limit];
+        case 'get_events': return ['opencli', site, 'events', '--limit', limit];
+        case 'get_friend_suggestions': return ['opencli', site, 'friends', '--limit', limit];
+        case 'get_memories': return ['opencli', site, 'memories', '--limit', limit];
+        case 'get_marketplace_inbox': return ['opencli', site, 'marketplace-inbox', '--limit', limit];
+        case 'get_marketplace_listings': return ['opencli', site, 'marketplace-listings', '--limit', limit];
+        case 'get_self_profile': return ['opencli', site, 'whoami'];
         default:
           return null;
       }
@@ -448,12 +495,18 @@ function normalizeFacebook(rows: PayloadRow[], request: SocialRequest, warnings:
         if (!pushValidated(entities, entity, warnings)) partial = true;
         break;
       }
-      case 'get_feed': {
+      case 'get_feed':
+      case 'get_user_posts':
+      case 'get_community_posts':
+      case 'get_post':
+      case 'get_memories': {
+        if (row.truncated === true) { warnings.push('Facebook post text is truncated in the rendered page'); partial = true; }
         const entity = {
           ...baseFields('facebook', 'social_post', rowKey),
           contentType: 'post' as const,
           text: str(row, ['content']),
-          author: actorFrom(row, ['author']),
+          author: actorFrom(row, ['author', 'source']),
+          url: validHttpUrl(str(row, ['url'])),
           metrics: {
             likes: num(row, ['likes']),
             comments: num(row, ['comments']),
@@ -475,10 +528,35 @@ function normalizeFacebook(rows: PayloadRow[], request: SocialRequest, warnings:
         if (!pushValidated(entities, entity, warnings)) partial = true;
         break;
       }
-      case 'get_community': {
+      case 'get_community':
+      case 'get_groups': {
         const entity = {
           ...baseFields('facebook', 'social_community', rowKey),
           name: str(row, ['name']),
+          url: validHttpUrl(str(row, ['url'])),
+        };
+        if (!pushValidated(entities, entity, warnings)) partial = true;
+        break;
+      }
+      case 'get_self_profile':
+      case 'get_friend_suggestions': {
+        if (request.action === 'get_self_profile' && row.logged_in === false) throw new SocialError('authentication_required','Facebook browser is not logged in',{platform:'facebook'});
+        const entity = {
+          ...baseFields('facebook', 'social_account', rowKey),
+          handle: str(row, ['vanity', 'user_id']),
+          displayName: str(row, ['name']),
+          url: validHttpUrl(str(row, ['profile_url', 'url'])),
+        };
+        if (!pushValidated(entities, entity, warnings)) partial = true;
+        break;
+      }
+      case 'get_events':
+      case 'get_marketplace_inbox':
+      case 'get_marketplace_listings': {
+        const entity = {
+          ...baseFields('facebook', 'social_reference', rowKey),
+          title: str(row, ['title','name','listing']),
+          snippet: str(row, ['snippet','status','price']),
           url: validHttpUrl(str(row, ['url'])),
         };
         if (!pushValidated(entities, entity, warnings)) partial = true;
@@ -491,9 +569,6 @@ function normalizeFacebook(rows: PayloadRow[], request: SocialRequest, warnings:
     }
   }
 
-  if (request.action === 'get_community') {
-    warnings.push('OpenCLI facebook groups lists account-owned groups; the community selector is not applied');
-  }
   return { entities, warnings, partial };
 }
 
@@ -638,6 +713,22 @@ function normalizeRowsFor(
   }
 }
 
+/** OpenCLI 2.x JSON transport envelope; legacy raw rows remain supported. */
+export function unwrapOpenCliPayload(payload: unknown, platform: SocialPlatform, backend: string, sensitiveValues: string[] = []): unknown {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload) || !('ok' in payload) || typeof payload.ok !== 'boolean') return payload;
+  const envelope = payload as { ok: boolean; data?: unknown; error?: unknown };
+  if (!envelope.ok) {
+    const e = envelope.error;
+    const raw = typeof e === 'object' && e !== null
+      ? [str(e as PayloadRow, ['code']), str(e as PayloadRow, ['message']), str(e as PayloadRow, ['hint'])].filter(Boolean).join(': ')
+      : typeof e === 'string' ? e : 'OpenCLI returned a failed response';
+    const code = typeof e === 'object' && e !== null ? str(e as PayloadRow, ['code']) : undefined;
+    throw new SocialError(code === 'SECURITY_BLOCK' ? 'permission_denied' : code === 'AUTH_REQUIRED' ? 'authentication_required' : 'upstream_error', redactCliDiagnostics(raw, sensitiveValues).slice(0, 300), { platform, backend });
+  }
+  if (!('data' in envelope)) throw new SocialError('malformed_upstream', 'OpenCLI success envelope is missing data', { platform, backend });
+  return envelope.data;
+}
+
 // ── Worker ──
 
 export interface OpenCliWorkerOptions {
@@ -674,16 +765,13 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
 
     const requestWarnings: string[] = [];
     if (request.feedVariant !== undefined) {
-      requestWarnings.push('feedVariant is ignored by the opencli backend');
+      throw new SocialError('invalid_request', `${platform} ${request.action} does not support feedVariant; omit it`, { platform });
     }
     if (platform === 'linkedin' && request.action === 'search') {
       requestWarnings.push('linkedin people-search consumes LinkedIn Commercial Use Limit');
       if (request.limit > LINKEDIN_PEOPLE_SEARCH_MAX) {
         throw new SocialError('invalid_request', `limit must be an integer 1..${LINKEDIN_PEOPLE_SEARCH_MAX}`, { platform });
       }
-    }
-    if (platform === 'facebook' && request.action === 'get_community') {
-      requestWarnings.push('community selector is not applied; results are account-owned');
     }
 
     const args = buildOpenCliArgs(request);
@@ -717,21 +805,36 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
             platform, backend: OPENCLI_BACKEND,
           });
         }
-        if (result.code !== 0) {
-          const raw = result.stderr.trim() || `exit code ${result.code}`;
+        let payload: unknown;
+        try { payload = JSON.parse(result.stdout); } catch { /* handled below */ }
+        const envelope = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          && 'ok' in payload && typeof payload.ok === 'boolean'
+          ? payload as { ok: boolean; data?: unknown; error?: unknown }
+          : undefined;
+        if (result.code !== 0 || envelope?.ok === false) {
+          const upstream = envelope?.error;
+          const structured = typeof upstream === 'object' && upstream !== null
+            ? [str(upstream as PayloadRow, ['code']), str(upstream as PayloadRow, ['message']),
+                str(upstream as PayloadRow, ['hint'])].filter(Boolean).join(': ')
+            : typeof upstream === 'string' ? upstream : '';
+          const raw = structured || result.stderr.trim() || `exit code ${result.code}`;
           const token = childEnv['OPENCLI_TOKEN'];
           const detail = redactCliDiagnostics(raw, token !== undefined ? [token] : undefined).slice(0, 300);
-          throw new SocialError('upstream_error', `opencli failed: ${detail}`, {
+          // Auth/permission codes are terminal for this route, matching unwrapOpenCliPayload.
+          const code = typeof upstream === 'object' && upstream !== null ? str(upstream as PayloadRow, ['code']) : undefined;
+          const errorClass = code === 'SECURITY_BLOCK' ? 'permission_denied' : code === 'AUTH_REQUIRED' ? 'authentication_required' : 'upstream_error';
+          const recovery = errorClass === 'upstream_error' && /not.logged.in|login.required|auth.required|unauthenticated/i.test(raw)
+            ? `; authenticate the connected browser for ${platform}, then retry` : '';
+          throw new SocialError(errorClass, `opencli failed: ${detail}${recovery}`, {
             platform, backend: OPENCLI_BACKEND,
           });
         }
-        try {
-          return JSON.parse(result.stdout) as unknown;
-        } catch {
-          throw new SocialError('malformed_upstream', `${platform}: opencli stdout is not valid JSON`, {
+        if (payload === undefined || (envelope?.ok === true && !('data' in envelope))) {
+          throw new SocialError('malformed_upstream', `${platform}: opencli stdout is not valid JSON data`, {
             platform, backend: OPENCLI_BACKEND,
           });
         }
+        return envelope?.ok === true ? envelope.data : payload;
       },
     };
   }
@@ -756,6 +859,9 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
         if (rows.length === 0) {
           throw new SocialError('not_found', `${platform} profile was not found`, { platform });
         }
+        if (outcome.entities.length === 0) {
+          throw new SocialError('malformed_upstream', `${platform}: opencli profile has no valid entity`, { platform });
+        }
         if (outcome.entities.length > 1) {
           warnings.push('multiple upstream profile rows; using the first');
         }
@@ -767,6 +873,9 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
         };
       }
 
+      const boundedFacebookPosts = platform === 'facebook' && (request.action === 'get_user_posts' || request.action === 'get_community_posts');
+      const incomplete = boundedFacebookPosts && outcome.entities.length < request.limit;
+      if (incomplete) warnings.push('Only the rendered posts that could be verified were returned; timeline completeness is unknown');
       const page: SocialPageV1 = {
         entities: outcome.entities,
         pagination: {
@@ -775,7 +884,7 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
           returned: outcome.entities.length,
           hasMore: false,
         },
-        partial: outcome.partial,
+        partial: outcome.partial || incomplete,
         warnings,
       };
       return page;
@@ -785,3 +894,130 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
 
 /** Default worker instance using the real subprocess runner. */
 export const openCliSocialWorker: SocialPlatformWorker = createOpenCliSocialWorker();
+
+
+/** Supplemental commands are deliberately separate from older worker mappings. */
+export const OPENCLI_EXTRA_BACKEND = 'opencli-extra';
+export const OPENCLI_EXTRA_CAPABILITIES = SOCIAL_PLATFORMS.flatMap(platform => {
+  const specs = OPENCLI_EXTRA_SPECS[platform];
+  return specs?.length ? [{platform, capability: {
+    name: OPENCLI_EXTRA_BACKEND, type: 'external' as const, command: 'opencli',
+    verifiedVersion: OPENCLI_VERSION,
+    operations: specs.map(spec => operation(spec.action, [spec.command], spec.selector ? [spec.selector] : [], spec.action === 'search_salesnav' ? 10 : 100)),
+  }}] : [];
+});
+
+export function buildOpenCliExtraArgs(request: SocialRequest): string[] {
+  const spec = openCliExtraSpec(request.platform, request.action);
+  if (!spec) throw new SocialError('unsupported_action','No supplemental OpenCLI operation',{platform:request.platform});
+  const args = [request.platform, spec.command];
+  if (spec.selector) {
+    const raw = requireCliPositional(request[spec.selector], spec.selector, request.platform);
+    const value = raw;
+    if (spec.selector !== 'query') {
+      const pattern = request.platform === 'linkedin' && spec.selector === 'user' ? /^[A-Za-z0-9][A-Za-z0-9_%.-]{0,99}$/ :
+        spec.selector === 'postId' && ['twitter','linkedin'].includes(request.platform) ? /^\d{1,30}$/ :
+        request.platform === 'twitter' && spec.selector === 'user' ? /^@?[A-Za-z0-9_]{1,15}$/ :
+        /^[A-Za-z0-9][A-Za-z0-9_.:%-]{0,199}$/;
+      if (!pattern.test(raw)) throw new SocialError('invalid_request','Invalid supplemental selector',{platform:request.platform});
+    }
+    if (request.platform === 'linkedin' && spec.selector === 'user') args.push('--profile-url',linkedinProfileUrl(raw));
+    else if (request.action === 'get_job') args.push('https://www.linkedin.com/jobs/view/'+raw+'/');
+    else if (request.action === 'get_inbox_thread') args.push('--thread-url','https://www.linkedin.com/messaging/thread/'+encodeURIComponent(raw)+'/','--json');
+    else if (request.action === 'get_salesnav_thread') args.push('https://www.linkedin.com/sales/inbox/'+encodeURIComponent(raw)+'/');
+    else args.push(value);
+  }
+  if (request.action === 'get_user_collection') {
+    if (!request.timeRange || !/^\d{4}-\d{2}-\d{2}$/.test(request.timeRange) || !Number.isFinite(Date.parse(request.timeRange))) throw new SocialError('invalid_request','Twitter collection requires a valid date');
+    args.push('--until',request.timeRange+'T00:00:00Z');
+  }
+  if (spec.takesLimit) args.push('--limit',String(request.limit));
+  return [...args,'-f','json'];
+}
+
+export function createOpenCliExtraWorker(options: OpenCliWorkerOptions = {}): SocialPlatformWorker {
+  const run = options.exec ?? defaultExec;
+  return {
+    platforms: OPENCLI_EXTRA_CAPABILITIES.map(e=>e.platform),
+    async plans(request, context) {
+      const spec = openCliExtraSpec(request.platform, request.action);
+      if (!spec) return [];
+      const args = buildOpenCliExtraArgs(request);
+      return [{
+        backend: OPENCLI_EXTRA_BACKEND, authTier: 'cookie', pagination: 'none',
+        async execute(signal) {
+          const active = signal ?? context.signal;
+          const env = openCliChildEnv(options.env ?? process.env);
+          const secrets = env.OPENCLI_TOKEN ? [env.OPENCLI_TOKEN] : [];
+          const result = await run('opencli',args,env,active);
+          if (active?.aborted) throw new SocialError('upstream_error','aborted during execution');
+          if (result.code === 127 || result.timedOut) throw new SocialError('backend_unavailable','OpenCLI unavailable or timed out',{platform:request.platform});
+          let parsed: unknown;
+          try { parsed=JSON.parse(result.stdout); } catch {
+            if (result.code !== 0) throw new SocialError('upstream_error',redactCliDiagnostics(result.stderr || 'OpenCLI exit '+result.code,secrets).slice(0,300),{platform:request.platform});
+            throw new SocialError('malformed_upstream','OpenCLI returned non-JSON output',{platform:request.platform});
+          }
+          const data=unwrapOpenCliPayload(parsed,request.platform,OPENCLI_EXTRA_BACKEND,secrets);
+          if (result.code !== 0) throw new SocialError('upstream_error','OpenCLI exit '+result.code,{platform:request.platform});
+          return data;
+        },
+      }];
+    },
+    normalize(request,_plan,payload) {
+      const spec = openCliExtraSpec(request.platform,request.action);
+      if (!spec) throw new SocialError('unsupported_action','No supplemental OpenCLI operation');
+      const warnings:string[]=[];
+      let rows:PayloadRow[];
+      if (request.action === 'get_user_collection') {
+        const outer=Array.isArray(payload) && payload.length===1 ? payload[0] : payload;
+        if (typeof outer !== 'object' || outer === null || Array.isArray(outer)) throw new SocialError('malformed_upstream','Twitter collection response missing receipt');
+        const value=outer as Record<string,unknown>;
+        const receipt=value.receipt as Record<string,unknown>|undefined;
+        if (!Array.isArray(value.posts) || !receipt || receipt.completed!==true || !['time_boundary_reached','cursor_exhausted'].includes(String(receipt.stop_reason)) || typeof receipt.requested_until!=='string' || Date.parse(receipt.requested_until)!==Date.parse(request.timeRange+'T00:00:00Z')) throw new SocialError('malformed_upstream','Twitter collection could not prove completion');
+        rows=parseRows(value.posts,request.platform);
+        if (rows.length>request.limit) throw new SocialError('malformed_upstream','Twitter collection exceeded requested limit');
+        warnings.push('Collection completed: '+String(receipt.stop_reason)+'; requested boundary '+request.timeRange+' UTC');
+      } else rows=parseRows(payload,request.platform);
+      const entities:SocialEntityV1[]=[];
+      let partial=rows.length>request.limit;
+      const seen=new Set<string>();
+      for(const row of rows.slice(0,request.limit)){
+        if(row.logged_in===false) throw new SocialError('authentication_required','OpenCLI browser is not logged in',{platform:request.platform});
+        const selected:Record<string,unknown>={};
+        if (request.action === 'get_inbox_thread' && typeof row.snapshot_json === 'string') {
+          try {
+            const snapshot = JSON.parse(row.snapshot_json);
+            if (Array.isArray(snapshot.messages)) {
+              const messages = snapshot.messages.slice(0, request.limit).map((m: unknown) => {
+                if (typeof m !== 'object' || m === null || Array.isArray(m)) return '';
+                const msg = m as Record<string,unknown>;
+                return ['sender','senderName','text','body','timestamp','sentAt','createdAt'].flatMap(k => typeof msg[k] === 'string' || typeof msg[k] === 'number' ? [k+': '+redactCliDiagnostics(String(msg[k])).slice(0,1000)] : []).join(' ');
+              }).filter(Boolean);
+              if (messages.length) selected.messages = messages;
+              if (snapshot.messages.length>request.limit) partial=true;
+            }
+          } catch { partial=true; warnings.push('Malformed thread snapshot'); }
+        }
+        // Fixed output fields only. No cookies, raw request payloads or unknown columns.
+        for(const field of spec.fields){
+          const v=row[field];
+          if(typeof v==='string' && v.trim()) selected[field]=redactCliDiagnostics(v).slice(0,4000);
+          else if(typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)) selected[field]=v;
+          else if(Array.isArray(v)) selected[field]=v.filter(x=>typeof x==='string'||typeof x==='number'||typeof x==='boolean').slice(0,30).map(x=>typeof x==='string'?redactCliDiagnostics(x).slice(0,500):x);
+        }
+        if(!Object.keys(selected).length){partial=true;continue;}
+        const url=validHttpUrl(str(selected,['url','profile_url','thread_url','service_url','lead_url']));
+        const title=str(selected,['title','name','username','screen_name','person_name','page_title','field','metric','section','subreddit','sender','id']) ?? request.action.replace(/_/g,' ');
+        const snippet=Object.entries(selected).filter(([k])=>k!=='url').map(([k,v])=>k+': '+(Array.isArray(v)?v.join(', '):String(v))).join('\n').slice(0,4096);
+        const key=createHash('sha256').update(request.action+'\0'+JSON.stringify(selected)).digest('hex').slice(0,24);
+        if(seen.has(key)) continue;
+        seen.add(key);
+        const entity={version:1 as const,kind:'social_reference' as const,platform:request.platform,backend:OPENCLI_EXTRA_BACKEND,id:socialEntityId(request.platform,'social_reference',key),title,snippet,url};
+        if(!pushValidated(entities,entity,warnings)) partial=true;
+      }
+      if(rows.length && !entities.length) throw new SocialError('malformed_upstream','No recognized supplemental result fields',{platform:request.platform});
+      if(partial) warnings.push('Supplemental results were bounded or malformed rows dropped');
+      return {entities,warnings,partial,pagination:{supported:false,hasMore:false,limit:request.limit,returned:entities.length}};
+    },
+  };
+}

@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import {
   SocialError,
   isSocialAction,
+  openCliExtraSpec,
   isSocialPlatform,
   resolveSocialAction,
   type SocialAction,
@@ -140,9 +141,19 @@ const SOCIAL_ACTION_SELECTORS: Readonly<Record<SocialPlatform, Readonly<Partial<
   facebook: {
     search: { required: ['query'] },
     get_profile: { required: ['user'] },
-    get_feed: {},
+    get_user_posts: { required: ['user'], maxLimit: 50 },
+    get_feed: { maxLimit: 50 },
     get_notifications: {},
     get_community: { required: ['community'] },
+    get_community_posts: { required: ['community'], maxLimit: 50 },
+    get_post: { anyOf: ['postId'] },
+    get_groups: {},
+    get_events: {},
+    get_friend_suggestions: {},
+    get_memories: {},
+    get_marketplace_inbox: {},
+    get_marketplace_listings: {},
+    get_self_profile: {},
   },
   instagram: {
     search: { required: ['query'] },
@@ -172,6 +183,8 @@ const SOCIAL_ACTION_SELECTORS: Readonly<Record<SocialPlatform, Readonly<Partial<
 };
 
 export function selectorSpecFor(platform: SocialPlatform, action: SocialAction): SocialActionSelectorSpec {
+  const extra = openCliExtraSpec(platform, action);
+  if (extra) return { required: extra.selector ? [extra.selector] : [], ...(action === 'search_salesnav' ? {maxLimit: 10} : {}) };
   return SOCIAL_ACTION_SELECTORS[platform][action] ?? {};
 }
 
@@ -194,6 +207,7 @@ const SOCIAL_AUX_SPECS: Readonly<Record<SocialPlatform, Readonly<Partial<Record<
   twitter: {
     search: { sort: ['top', 'latest'], timeRange: 'date' },
     get_feed: { feedVariant: ['for-you', 'following'] },
+    get_user_collection: { timeRange: 'date' },
   },
   reddit: {
     search: { sort: ['relevance', 'hot', 'top', 'new', 'comments'], timeRange: REDDIT_SEARCH_TIME_RANGES },
@@ -347,7 +361,7 @@ export function validateSocialRequest(input: SocialRequestInput): { request: Soc
   }
   const platform: SocialPlatform = rawInput.platform;
   const action = resolveSocialAction(platform, input.action);
-  const spec = SOCIAL_ACTION_SELECTORS[platform][action] ?? {};
+  const spec = selectorSpecFor(platform, action);
   const allowedDirectSelectors = new Set<SocialSelectorField>([
     ...(spec.required ?? []),
     ...(spec.anyOf ?? []),
@@ -383,6 +397,14 @@ export function validateSocialRequest(input: SocialRequestInput): { request: Soc
     const extracted = extractSelectorsFromUrl(platform, url);
     for (const [field, value] of Object.entries(extracted)) {
       const key = field as SocialSelectorField;
+      if (platform === 'facebook' && action === 'get_user_posts') {
+        if (key !== 'user') throw new SocialError('invalid_request', 'Facebook page posts require a profile URL', { platform });
+        if (selectors.user !== undefined && value !== undefined && selectors.user.toLowerCase() !== value.toLowerCase()) throw new SocialError('invalid_request', 'Explicit Facebook user conflicts with profile URL', { platform });
+      }
+      if (openCliExtraSpec(platform,action)) {
+        if (!allowedDirectSelectors.has(key)) throw new SocialError('invalid_request','URL selector does not match supplemental action',{platform});
+        if (selectors[key] !== undefined && selectors[key] !== value) throw new SocialError('invalid_request','Explicit selector conflicts with URL',{platform});
+      }
       if (selectors[key] === undefined && value !== undefined) {
         if (value.length > MAX_SELECTOR_LENGTH) {
           throw new SocialError('invalid_request', `${key} derived from url exceeds maximum length of ${MAX_SELECTOR_LENGTH}`);
@@ -422,6 +444,7 @@ export function validateSocialRequest(input: SocialRequestInput): { request: Soc
   const timeRange = validateAuxField(platform, action, aux, 'timeRange', input.timeRange);
   if (feedVariant !== undefined) request.feedVariant = feedVariant;
   if (sort !== undefined) request.sort = sort;
+  if (action === 'get_user_collection' && timeRange === undefined) throw new SocialError('invalid_request','Twitter collection requires timeRange (YYYY-MM-DD)',{platform});
   if (timeRange !== undefined) request.timeRange = timeRange;
   if (input.includeReplies !== undefined) {
     if (aux.includeReplies === undefined) {
@@ -467,7 +490,7 @@ const FACEBOOK_RESERVED_PATHS: ReadonlySet<string> = new Set([
   'groups', 'people', 'profile.php', 'marketplace', 'watch', 'reels',
   'stories', 'events', 'pages', 'friends', 'messages', 'notifications',
   'settings', 'login', 'signup', 'help', 'search', 'home', 'explore',
-  'videos', 'photos', 'gaming', 'memories', 'saved', 'jobs', 'ads',
+  'videos', 'photos', 'gaming', 'memories', 'saved', 'jobs', 'ads', 'feeds', 'me', 'share', 'l.php', 'login.php', 'watch.php', 'privacy', 'terms',
 ]);
 
 /** LinkedIn /in/:handle shape; mirrors the OpenCLI worker profile-url gate. */
@@ -567,6 +590,10 @@ export function extractSelectorsFromUrl(
       break;
     }
     case 'facebook': {
+      if (first === 'groups' && segments.length === 4 && ['posts','permalink'].includes(segments[2]!)) return { postId: segments[3]! };
+      if (segments.length === 3 && segments[1] === 'posts') return { postId: segments[2]! };
+      if (first === 'posts' && segments.length === 2) return { postId: segments[1]! };
+      if (['story.php','permalink.php'].includes(first) && parsed.searchParams.get('story_fbid')) return { postId: parsed.searchParams.get('story_fbid')! };
       // /groups/:id, /people/:name/:id, /profile.php?id=, /:user
       if (first === 'groups' && segments[1] !== undefined && segments.length === 2) {
         return { community: segments[1]! };
@@ -579,7 +606,7 @@ export function extractSelectorsFromUrl(
         if (id.length === 0) break;
         return { user: id };
       }
-      if (segments.length === 1 && /^[A-Za-z0-9.]{5,}$/.test(first) && !FACEBOOK_RESERVED_PATHS.has(first.toLowerCase())) {
+      if (segments.length === 1 && /^[A-Za-z0-9][A-Za-z0-9.]{0,149}$/.test(first) && !FACEBOOK_RESERVED_PATHS.has(first.toLowerCase())) {
         return { user: first };
       }
       break;
@@ -608,6 +635,9 @@ export function extractSelectorsFromUrl(
       break;
     }
     case 'linkedin': {
+      if (first === 'company' && segments.length === 2) return { community: segments[1]! };
+      if (first === 'jobs' && segments[1] === 'view' && segments.length === 3 && /^\d+$/.test(segments[2]!)) return { postId: segments[2]! };
+      if (first === 'messaging' && segments[1] === 'thread' && segments.length === 3) return { topic: segments[2]! };
       // /in/:handle (verified get_profile via profile-read + selector).
       if (first === 'in' && segments[1] !== undefined && segments.length === 2 && LINKEDIN_HANDLE_RE.test(segments[1]!)) {
         return { user: segments[1]! };

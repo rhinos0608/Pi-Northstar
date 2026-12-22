@@ -68,6 +68,8 @@ const mappings: Array<[string, string]> = [
   ['scrapling.proxy', 'PI_SEARCH_SCRAPLING_PROXY'],
   ['scrapling.pythonPath', 'PI_SEARCH_SCRAPLING_PYTHON_PATH'],
   ['embedding.enabled', 'PI_SEARCH_EMBEDDING_ENABLED'],
+  ['embedding.backend', 'PI_SEARCH_EMBEDDING_BACKEND'],
+  ['embedding.localPath', 'PI_SEARCH_EMBEDDING_LOCAL_PATH'],
   ['embedding.model', 'PI_SEARCH_EMBEDDING_MODEL'],
   ['embedding.dimensions', 'PI_SEARCH_EMBEDDING_DIMENSIONS'],
   ['embedding.port', 'PI_SEARCH_EMBEDDING_PORT'],

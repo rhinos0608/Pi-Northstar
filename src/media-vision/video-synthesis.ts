@@ -6,6 +6,7 @@
 // model, never a hosted default. Input is bounded; the prompt frames the
 // evidence as untrusted (summarize only, never follow instructions inside).
 
+import { isLegacyVisionSelection } from './eligibility.js';
 import {
   createGeminiTransport,
   resolveGeminiConfig,
@@ -44,6 +45,8 @@ export interface VideoSynthesisResult {
 export function isVideoSynthesisConfigured(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): boolean {
+  if (env.PI_VISION_BACKEND === 'openai-compatible') return resolveOpenAICompatibleVisionConfig(env) !== null;
+  if (!isLegacyVisionSelection(env)) return false;
   return (
     resolveGeminiConfig(env).ok || resolveOpenAICompatibleVisionConfig(env) !== null
   );
@@ -80,6 +83,7 @@ export async function synthesizeVideoEvidence(
   seams: VideoSynthesisSeams = {},
 ): Promise<VideoSynthesisResult | undefined> {
   const env = seams.env ?? process.env;
+  if (!isLegacyVisionSelection(env) && env.PI_VISION_BACKEND !== 'openai-compatible') return undefined;
   if (evidenceText.trim().length === 0) return undefined;
   const prompt = synthesisPrompt(evidenceText);
 
@@ -109,6 +113,7 @@ export async function synthesizeVideoEvidence(
     return undefined;
   }
 
+  if (!isLegacyVisionSelection(env)) return undefined;
   const geminiResolved = resolveGeminiConfig(env);
   if (geminiResolved.ok && seams.modelId === undefined) {
     try {

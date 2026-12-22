@@ -20,7 +20,7 @@
 import { spawnCliCommand } from '../process/cli-command.js';
 import { buildPythonChildEnvironment } from '../process/python-child-env.js';
 import { redactCliDiagnostics, requireCliPositional } from './social-cli-safety.js';
-import { openCliChildEnv } from './social-opencli.js';
+import { openCliChildEnv, unwrapOpenCliPayload } from './social-opencli.js';
 import {
   SocialError,
   selectorSpecFor,
@@ -421,6 +421,7 @@ export class SocialTwitterWorker implements SocialPlatformWorker {
         platform: 'twitter', backend: capability.name,
       });
     }
-    return parseCliJsonPayload(result.stdout, capability.name);
+    const parsed = parseCliJsonPayload(result.stdout, capability.name);
+    return capability.name === 'opencli-twitter' ? unwrapOpenCliPayload(parsed, 'twitter', capability.name, env.OPENCLI_TOKEN ? [env.OPENCLI_TOKEN] : []) : parsed;
   }
 }

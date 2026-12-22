@@ -1,3 +1,4 @@
+import { OPENCLI_EXTRA_SPECS } from '../../src/social/social-core.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -81,29 +82,35 @@ test('canonical actions match the Stage 2 capability table exactly', () => {
     'search', 'get_post', 'get_thread', 'get_comments', 'get_comment_replies',
     'get_profile', 'get_user_posts', 'get_followers', 'get_following',
     'get_feed', 'get_trending', 'get_saved', 'get_notifications',
+    ...OPENCLI_EXTRA_SPECS.twitter!.map(spec => spec.action),
   ]);
   assert.deepEqual(canonicalActionsFor('reddit'), [
     'search', 'get_post', 'get_thread', 'get_comments', 'get_comment_replies',
     'get_profile', 'get_user_posts', 'get_user_comments', 'get_feed',
     'get_trending', 'get_saved', 'get_community', 'get_community_posts',
+    ...OPENCLI_EXTRA_SPECS.reddit!.map(spec => spec.action),
   ]);
   assert.deepEqual(canonicalActionsFor('xiaohongshu'), [
     'search', 'get_post', 'get_comments', 'get_profile', 'get_user_posts',
     'get_followers', 'get_following', 'get_feed', 'get_saved', 'get_notifications',
+    ...OPENCLI_EXTRA_SPECS.xiaohongshu!.map(spec => spec.action),
   ]);
   assert.deepEqual(canonicalActionsFor('facebook'), [
-    'search', 'get_profile', 'get_feed', 'get_notifications', 'get_community',
+    'search', 'get_profile', 'get_user_posts', 'get_feed', 'get_notifications', 'get_community', 'get_community_posts', 'get_post', 'get_groups', 'get_events', 'get_friend_suggestions', 'get_memories', 'get_marketplace_inbox', 'get_marketplace_listings', 'get_self_profile',
   ]);
   assert.deepEqual(canonicalActionsFor('instagram'), [
     'search', 'get_profile', 'get_user_posts', 'get_followers', 'get_following',
     'get_trending', 'get_saved',
+    ...OPENCLI_EXTRA_SPECS.instagram!.map(spec => spec.action),
   ]);
   assert.deepEqual(canonicalActionsFor('v2ex'), [
     'get_topic', 'get_thread', 'get_comments', 'get_profile', 'get_trending',
     'get_community', 'get_community_posts', 'get_notifications',
+    ...OPENCLI_EXTRA_SPECS.v2ex!.map(spec => spec.action),
   ]);
   assert.deepEqual(canonicalActionsFor('linkedin'), [
     'search', 'get_profile', 'get_user_posts', 'get_feed',
+    ...OPENCLI_EXTRA_SPECS.linkedin!.map(spec => spec.action),
   ]);
 });
 

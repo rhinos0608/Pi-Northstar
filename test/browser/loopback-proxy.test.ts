@@ -69,6 +69,27 @@ test('allowed GET forwarded', async () => {
   }
 });
 
+test('forwards the exact target authority to strict local development servers', async () => {
+  const local = await startLocalServer((req, res) => {
+    const address = req.socket.localAddress;
+    const port = req.socket.localPort;
+    const expected = `${address}:${port}`;
+    res.writeHead(req.headers.host === expected ? 200 : 403);
+    res.end(req.headers.host);
+  });
+  const origin = `http://127.0.0.1:${local.port}`;
+  const proxy = new LoopbackProxy(makePolicy(origin));
+  try {
+    const proxyUrl = await proxy.start();
+    const result = await httpGet(Number(new URL(proxyUrl).port), origin + '/studio/');
+    assert.equal(result.body, new URL(origin).host);
+    assert.equal(result.status, 200);
+  } finally {
+    await proxy.close();
+    await closeServer(local.server);
+  }
+});
+
 test('foreign target denied before lookup', async () => {
   const policy = makePolicy('http://127.0.0.1:19999'); // non-existent port
   const proxy = new LoopbackProxy(policy);

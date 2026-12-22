@@ -207,7 +207,7 @@ export class LoopbackProxy {
     }
 
     // Connect over the pre-established (pinned, TLS-ready) socket. The policy
-    // hostname is preserved in the Host header after stripProxyHeaders removes
+    // authority (including non-default port) is preserved in the Host header after stripProxyHeaders removes
     // it, and drives TLS servername inside connectUpstream. We speak plain HTTP
     // over the existing socket — any TLS wrapping already happened for https:.
     const proxyReq = http.request({
@@ -216,7 +216,7 @@ export class LoopbackProxy {
       port,
       path: parsed.pathname + parsed.search,
       method: req.method,
-      headers: { ...this.stripProxyHeaders(req.headers), host: parsed.hostname },
+      headers: { ...this.stripProxyHeaders(req.headers), host: parsed.host },
     }, (proxyRes) => {
       res.writeHead(proxyRes.statusCode ?? 502, this.stripHopByHopHeaders(proxyRes.headers));
       proxyRes.pipe(res);

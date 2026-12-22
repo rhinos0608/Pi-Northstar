@@ -192,7 +192,7 @@ process.stdout.write(JSON.stringify({success:true,data:{}})+'\\n');
     );
     assert.equal((result.details as Record<string, unknown>).ok, true);
     const log = await rf(logPath, 'utf8');
-    assert.match(log, /^find nth 2 \.card hover$/m);
+    assert.match(log, /^find nth 2 \.card hover --json$/m);
   } finally {
     await adapter.close();
     await rmf(root, { recursive: true, force: true });
@@ -442,4 +442,33 @@ test('click with stale @e ref returns staleRef true', async () => {
   assert.match(String(details.error), /Stale or unknown ref/);
   assert.equal((result as unknown as { failureCategory?: string }).failureCategory, 'stale-ref');
   await adapter.close();
+});
+
+test('text and html unwrap the --json envelope instead of stringifying it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-atlas-envelope-unwrap-'));
+  const executablePath = join(root, 'agent-browser.cjs');
+  await writeFile(executablePath, `#!/usr/bin/env node
+if (process.argv[2] === '--version') { process.stdout.write('agent-browser 0.43.0\\n'); process.exit(0); }
+if (process.argv[2] === 'read') {
+  process.stdout.write(JSON.stringify({ success: true, data: { content: 'hello page text', contentType: 'text/plain', url: 'https://example.com/' } }) + '\\n');
+  process.exit(0);
+}
+if (process.argv[2] === 'eval') {
+  process.stdout.write(JSON.stringify({ success: true, data: { lifecycle: 'loaded', result: '<html><body>hi</body></html>' } }) + '\\n');
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ success: true, data: {} }) + '\\n');
+`);
+  await chmod(executablePath, 0o700);
+  const adapter = new AgentBrowserAdapter({ executablePath, runtimeRoot: join(root, 'runtime') });
+  try {
+    const env = { PATH: process.env.PATH };
+    const text = await adapter.execute({ action: 'text' }, { env });
+    assert.equal((text as unknown as { content: Array<{ text: string }> }).content[0]?.text, 'hello page text');
+    const html = await adapter.execute({ action: 'html' }, { env });
+    assert.equal((html as unknown as { content: Array<{ text: string }> }).content[0]?.text, '<html><body>hi</body></html>');
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -25,6 +25,7 @@ if(args[0]==='batch'){
   });
 } else if(args[0]==='open'){
   if(String(args[1]||'').includes('fail-first')) out({success:false, error:'navigation failed: boom'});
+  else if(process.env.AGENT_BROWSER_ALLOWED_DOMAINS !== new URL(args[1]).hostname) out({success:false,error:'hostname missing at launch'});
   else out({success:true, data:{}});
 } else out({success:true, data:{}});
 `;

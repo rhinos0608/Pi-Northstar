@@ -1,7 +1,7 @@
 {
   "name": "pi-northstar",
   "version": "0.5.0",
-  "description": "Pi extension \u2014 web_search, fetch, github, social, kg/graph, browser, desktop, and agent with fused multi-provider search, 12-source research, adaptive agent jobs, and opt-in media/vision acquisition.",
+  "description": "Pi extension — web_search, fetch, github, social, kg/graph, browser, desktop, and agent with fused multi-provider search, 12-source research, adaptive agent jobs, and opt-in media/vision acquisition.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -13,6 +13,8 @@
   },
   "files": [
     "bin/",
+    "adapters/opencli/**/*.js",
+    "scripts/install-opencli-adapters.mjs",
     "dist/**/*.js",
     "dist/**/*.js.map",
     "src/**/*.ts",
@@ -38,6 +40,7 @@
   },
   "dependencies": {
     "@google/genai": "3.3.0",
+    "@huggingface/transformers": "4.3.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "unpdf": "^2.2.1"
   },

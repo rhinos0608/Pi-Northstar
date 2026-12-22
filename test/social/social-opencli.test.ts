@@ -1,3 +1,4 @@
+import { openCliExtraSpec } from '../../src/social/social-core.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -17,6 +18,10 @@ import {
   buildOpenCliArgs,
   createOpenCliSocialWorker,
   openCliChildEnv,
+  unwrapOpenCliPayload,
+  OPENCLI_EXTRA_CAPABILITIES,
+  buildOpenCliExtraArgs,
+  createOpenCliExtraWorker,
   type OpenCliExec,
   type OpenCliRunResult,
 } from '../../src/social/social-opencli.js';
@@ -64,7 +69,7 @@ const CAPABILITY_BY_PLATFORM = {
 for (const platform of ['facebook', 'instagram', 'linkedin'] as const) {
   test(`${platform}: advertised actions and capability operations match exactly`, () => {
     const capability = CAPABILITY_BY_PLATFORM[platform];
-    const advertised = canonicalActionsFor(platform) as readonly string[];
+    const advertised = canonicalActionsFor(platform).filter(action => !openCliExtraSpec(platform,action)) as readonly string[];
     const operationActions: readonly string[] = capability.operations.map((op) => op.action);
     for (const action of advertised) {
       assert.ok(operationActions.includes(action), `${platform} missing operation for ${action}`);
@@ -146,7 +151,7 @@ test('argv snapshot per action matches the verified command table', () => {
     [{ action: 'get_profile', query: undefined, user: 'zuck' }, ['opencli', 'facebook', 'profile', 'zuck', '-f', 'json']],
     [{ action: 'get_feed', query: undefined }, ['opencli', 'facebook', 'feed', '--limit', '20', '-f', 'json']],
     [{ action: 'get_notifications', query: undefined }, ['opencli', 'facebook', 'notifications', '--limit', '20', '-f', 'json']],
-    [{ action: 'get_community', query: undefined, community: 'g' }, ['opencli', 'facebook', 'groups', '--limit', '20', '-f', 'json']],
+    [{ action: 'get_community', query: undefined, community: 'g' }, ['opencli', 'facebook', 'atlas-group', 'g', '--limit', '20', '-f', 'json']],
     [{ platform: 'instagram', action: 'search', query: 'coffee' }, ['opencli', 'instagram', 'search', 'coffee', '--limit', '20', '-f', 'json']],
     [{ platform: 'instagram', action: 'get_profile', query: undefined, user: 'ig' }, ['opencli', 'instagram', 'profile', 'ig', '-f', 'json']],
     [{ platform: 'instagram', action: 'get_user_posts', query: undefined, user: 'ig' }, ['opencli', 'instagram', 'user', 'ig', '--limit', '20', '-f', 'json']],
@@ -545,13 +550,13 @@ test('get_profile with zero rows is not_found', async () => {
   );
 });
 
-test('facebook groups mapping warns that results are account-owned', async () => {
+test('facebook group mapping preserves the requested selector', async () => {
   const request = makeRequest({ action: 'get_community', query: undefined, community: 'target-group' });
   const { page } = await normalizeWith(request, [
     { index: 1, name: 'My Group', last_post: 'yesterday', url: 'https://www.facebook.com/groups/123' },
   ]);
   assert.equal(page.entities[0]!.kind, 'social_community');
-  assert.ok(page.warnings.some((warning) => warning.includes('account-owned')));
+  assert.ok(!page.warnings.some((warning) => warning.includes('account-owned')));
   assert.equal(validateSocialPage(page).ok, true);
 });
 
@@ -563,17 +568,24 @@ test('worker returns no plans for platforms it does not own', async () => {
 
 test('unsupported canonical action for a supported platform throws unsupported_action', async () => {
   await assert.rejects(
-    () => plansFor(makeRequest({ action: 'get_post', query: undefined, postId: '1' }), ok()),
+    () => plansFor(makeRequest({ action: 'get_comments', query: undefined, postId: '1' }), ok()),
     (error: unknown) => error instanceof SocialError && error.code === 'unsupported_action',
   );
 });
 
-test('feedVariant input is acknowledged as ignored via warning', async () => {
-  const request = makeRequest({ action: 'get_feed', query: undefined, feedVariant: 'top' });
-  const [plan] = await plansFor(request, ok());
+test('unsupported feedVariant fails before dispatch instead of being silently ignored', async () => {
+  const request = makeRequest({ action: 'get_feed', query: undefined, feedVariant: 'following' });
+  await assert.rejects(() => plansFor(request, ok()), /does not support feedVariant/);
+});
+test('Facebook page posts are a distinct read action with a short canonical page URL', async () => {
+  const { request } = validateSocialRequest({ platform: 'facebook', action: 'get_user_posts', url: 'https://www.facebook.com/NASA', limit: 20 });
+  assert.deepEqual(buildOpenCliArgs(request), ['opencli','facebook','atlas-user-posts','NASA','--limit','20','-f','json']);
+  const [plan] = await plansFor(request, okJson([{author:'NASA',content:'A mission update',url:'https://www.facebook.com/NASA/posts/123'}]));
   assert.ok(plan);
-  const page = createOpenCliSocialWorker(okJson([])).normalize(request, plan, await plan.execute());
-  assert.ok(page.warnings.some((warning) => warning.includes('feedVariant')));
+  const page = createOpenCliSocialWorker(ok()).normalize(request, plan, await plan.execute());
+  assert.equal(page.entities[0]?.kind, 'social_post');
+  assert.equal(page.partial, true);
+  assert.throws(() => validateSocialRequest({platform:'facebook',action:'get_user_posts',user:'other',url:'https://www.facebook.com/NASA'}), /conflicts/);
 });
 
 // ── Option-injection guard ──
@@ -678,4 +690,114 @@ test('bare worker still falls back to process.env', async () => {
     if (previous === undefined) delete process.env.OPENCLI_TOKEN;
     else process.env.OPENCLI_TOKEN = previous;
   }
+});
+
+
+test('OpenCLI 2.0.3 success envelope unwraps data before normalization', async () => {
+  const request = makeRequest({ limit: 3 });
+  const worker = createOpenCliSocialWorker(okJson({ ok: true, data: [
+    { title: 'Coffee', text: 'Coffee', url: 'https://www.facebook.com/coffee' },
+  ] }));
+  const [plan] = await worker.plans(request, {});
+  const page = worker.normalize(request, plan!, await plan!.execute());
+  assert.equal(page.entities.length, 1);
+  assert.equal(page.entities[0]?.kind, 'social_reference');
+});
+
+test('OpenCLI structured stdout error preserves actionable diagnostics', async () => {
+  const error = await executeExpectingError(makeRequest(), {
+    code: 1, stderr: '', stdout: JSON.stringify({ ok: false, error: {
+      code: 'COMMAND_EXEC', message: 'Detached while handling command', hint: 'Check browser extension',
+    } }),
+  });
+  assert.match(error.message, /Detached while handling command/);
+  assert.match(error.message, /Check browser extension/);
+});
+
+test('OpenCLI failure envelope is rejected even with a zero exit code', async () => {
+  const error = await executeExpectingError(makeRequest(), {
+    code: 0, stderr: '', stdout: JSON.stringify({ ok: false, error: { message: 'not logged in' } }),
+  });
+  assert.match(error.message, /authenticate the connected browser for facebook/);
+});
+
+
+test('Facebook group/post selectors map to closed read adapters', () => {
+  assert.deepEqual(buildOpenCliArgs(makeRequest({action:'get_community_posts',query:undefined,community:'https://www.facebook.com/groups/123/',limit:2})), ['opencli','facebook','atlas-group-posts','123','--limit','2','-f','json']);
+  assert.deepEqual(buildOpenCliArgs(makeRequest({action:'get_post',query:undefined,postId:'456',url:'https://www.facebook.com/groups/123/posts/456/'})), ['opencli','facebook','atlas-post','https://www.facebook.com/groups/123/posts/456/','--limit','1','-f','json']);
+  assert.throws(()=>buildOpenCliArgs(makeRequest({action:'get_post',query:undefined,postId:'999',url:'https://www.facebook.com/groups/123/posts/456/'})));
+});
+
+test('Facebook account and public read extras use closed commands', () => {
+  for (const [action,command] of Object.entries({get_groups:'groups',get_events:'events',get_friend_suggestions:'friends',get_memories:'memories',get_marketplace_inbox:'marketplace-inbox',get_marketplace_listings:'marketplace-listings',get_self_profile:'whoami'})) {
+    assert.equal(buildOpenCliArgs(makeRequest({action,query:undefined}))?.[2], command);
+  }
+});
+
+
+test('shared OpenCLI transport unwraps only explicit success envelopes and rejects failures', () => {
+  const rows = [{ id: '123', text: 'evidence' }];
+  for (const platform of ['twitter','reddit','xiaohongshu'] as const) {
+    assert.deepEqual(unwrapOpenCliPayload({ok:true,data:rows},platform,'opencli'),rows);
+    assert.deepEqual(unwrapOpenCliPayload(rows,platform,'opencli'),rows);
+    assert.throws(()=>unwrapOpenCliPayload({ok:false,error:{message:'login required'}},platform,'opencli'),/login required/);
+    assert.throws(()=>unwrapOpenCliPayload({ok:true},platform,'opencli'),/missing data/);
+  }
+});
+
+
+test('every supplemental OpenCLI command has a closed, executable read mapping and normalized evidence', async () => {
+  for (const {platform,capability} of OPENCLI_EXTRA_CAPABILITIES) {
+    for (const operation of capability.operations) {
+      const spec=openCliExtraSpec(platform,operation.action)!;
+      const selector=spec.selector;
+      const input:Record<string,unknown>={platform,action:operation.action,limit:2};
+      if(selector) input[selector]=selector==='postId'?'123456':selector==='query'?'test search':'example';
+      if(operation.action==='get_user_collection') input.timeRange='2026-01-01';
+      const req=validateSocialRequest(input as any).request;
+      const calls:string[][]=[];
+      const worker=createOpenCliExtraWorker({exec:async(command,args)=>{
+        calls.push([command,...args]);
+        const rows=[{[spec.fields[0]!]: 'fixture evidence',unknown_secret:'never output'}];
+        const data=operation.action==='get_user_collection'?{posts:rows,receipt:{completed:true,stop_reason:'cursor_exhausted',requested_until:'2026-01-01T00:00:00.000Z'}}:rows;
+        return {code:0,stderr:'',stdout:JSON.stringify({ok:true,data})};
+      }});
+      const [plan]=await worker.plans(req,{});
+      assert.equal(plan?.backend,'opencli-extra');
+      const data=await plan!.execute();
+      const page=worker.normalize(req,plan!,data);
+      assert.equal(page.entities.length,1,platform+'/'+operation.action);
+      assert.equal(validateSocialPage(page).ok,true);
+      assert.ok(!JSON.stringify(page).includes('never output'));
+      assert.equal(calls[0]?.[1],platform);
+      assert.equal(calls[0]?.[2],spec.command);
+      assert.deepEqual(calls[0]?.slice(-2),['-f','json']);
+      assert.ok(!calls[0]?.some(a=>['download','--output','--output-file','--resume-file','login','post','delete','publish','send'].includes(a)));
+      if(selector) {
+        assert.throws(()=>buildOpenCliExtraArgs({...req,[selector]:'--help'}));
+        assert.throws(()=>buildOpenCliExtraArgs({...req,[selector]:undefined}));
+      }
+    }
+  }
+});
+
+test('supplemental LinkedIn URLs map to the correct target and reject mismatches',()=>{
+  const req=validateSocialRequest({platform:'linkedin',action:'get_company',url:'https://www.linkedin.com/company/nvidia/'}).request;
+  assert.deepEqual(buildOpenCliExtraArgs(req),['linkedin','company','nvidia','-f','json']);
+  assert.throws(()=>validateSocialRequest({platform:'linkedin',action:'get_company',community:'other',url:'https://www.linkedin.com/company/nvidia/'}));
+  assert.throws(()=>validateSocialRequest({platform:'linkedin',action:'get_company',community:'other',url:'https://www.linkedin.com/in/example/'}));
+  const job=validateSocialRequest({platform:'linkedin',action:'get_job',url:'https://www.linkedin.com/jobs/view/123456/'}).request;
+  assert.deepEqual(buildOpenCliExtraArgs(job),['linkedin','job-detail','https://www.linkedin.com/jobs/view/123456/','-f','json']);
+});
+
+
+test('Twitter collection uses a date boundary and rejects missing or incomplete receipts',()=>{
+  assert.throws(()=>validateSocialRequest({platform:'twitter',action:'get_user_collection',user:'example'}));
+  const req=validateSocialRequest({platform:'twitter',action:'get_user_collection',user:'example',timeRange:'2026-01-01',limit:2}).request;
+  assert.deepEqual(buildOpenCliExtraArgs(req),['twitter','collection','example','--until','2026-01-01T00:00:00Z','--limit','2','-f','json']);
+  const worker=createOpenCliExtraWorker();
+  const plan={backend:'opencli-extra',authTier:'cookie',pagination:'none'} as any;
+  assert.throws(()=>worker.normalize(req,plan,{posts:[],receipt:{completed:false}}),/completion/);
+  assert.throws(()=>worker.normalize(req,plan,{posts:[],receipt:{completed:true,stop_reason:'cursor_exhausted',requested_until:'2025-01-01T00:00:00Z'}}),/completion/);
+  assert.throws(()=>unwrapOpenCliPayload({ok:false,error:{code:'SECURITY_BLOCK',message:'blocked'}},'reddit','opencli-extra'), (e:any)=>e.code==='permission_denied');
 });

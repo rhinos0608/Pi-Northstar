@@ -11,6 +11,7 @@
 
 import type { SocialAction as Stage2SocialAction, SocialPlatform as Stage2SocialPlatform } from './social/social-contract.js';
 import { SOCIAL_CANONICAL_ACTIONS as STAGE2_CANONICAL_ACTIONS } from './social/social-contract.js';
+import { OPENCLI_EXTRA_SPECS, isSocialPlatform } from './social/social-core.js';
 
 export type ReachFamily = 'social' | 'media' | 'web' | 'dev' | 'research' | 'browser';
 
@@ -135,7 +136,7 @@ function acts(...actions: string[]): ActionCapability[] {
 
 const OPENCLI_SETUP = 'Install OpenCLI and login in Chrome';
 
-export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
+const BASE_CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
   {
     id: 'web',
     family: 'web',
@@ -315,6 +316,16 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
         note: 'Optional-key backend; public actions only (no feed/saved).',
       },
       {
+        id: 'arctic-shift', mode: 'fallback', quality: 'degraded',
+        actions: ['search','get_post','get_thread','get_comments','get_comment_replies','get_user_posts','get_user_comments','get_community','get_community_posts'],
+        auth: {required:false}, note: 'Public archive only; scoped search and chronological listings, not live Reddit state.',
+      },
+      {
+        id:'opencli-reddit-dom', mode:'external',quality:'degraded',
+        actions:['search','get_post','get_thread','get_comments','get_user_posts','get_user_comments','get_feed','get_trending','get_community_posts','get_frontpage'],
+        probe:{command:'opencli',args:['--help']},auth:{required:false},note:'Rendered Reddit interface; bounded loaded content only.',
+      },
+      {
         id: 'OpenCLI',
         mode: 'external',
         quality: 'full',
@@ -398,15 +409,15 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
     family: 'social',
     publicTool: 'social',
     availability: 'available',
-    description: 'Facebook search, profiles, feed, and groups',
+    description: 'Facebook search, profiles, page posts, feed, and groups',
     tier: 1,
     domains: ['facebook.com', 'fb.com'],
-    actions: acts('search', 'get_profile', 'get_feed', 'get_notifications', 'get_community'),
+    actions: acts('search', 'get_profile', 'get_user_posts', 'get_feed', 'get_notifications', 'get_community', 'get_community_posts', 'get_post', 'get_groups', 'get_events', 'get_friend_suggestions', 'get_memories', 'get_marketplace_inbox', 'get_marketplace_listings', 'get_self_profile'),
     backends: [{
       id: 'opencli',
       mode: 'external',
       quality: 'full',
-      actions: ['search', 'get_profile', 'get_feed', 'get_notifications', 'get_community'],
+      actions: ['search', 'get_profile', 'get_user_posts', 'get_feed', 'get_notifications', 'get_community', 'get_community_posts', 'get_post', 'get_groups', 'get_events', 'get_friend_suggestions', 'get_memories', 'get_marketplace_inbox', 'get_marketplace_listings', 'get_self_profile'],
       probe: { command: 'opencli', args: ['--help'] },
       auth: { required: true },
     }],
@@ -764,6 +775,17 @@ export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = [
     },
   },
 ];
+export const CHANNEL_CAPABILITIES: readonly ChannelCapability[] = BASE_CHANNEL_CAPABILITIES.map(channel => {
+  if (!isSocialPlatform(channel.id)) return channel;
+  const extras = OPENCLI_EXTRA_SPECS[channel.id];
+  if (!extras?.length) return channel;
+  const actions = extras.map(spec => spec.action);
+  return {...channel, actions: [...channel.actions, ...acts(...actions)], backends: [...channel.backends, {
+    id: 'opencli-extra', mode: 'external', quality: 'full', actions, probe: {command:'opencli',args:['--help']},
+    auth: {required:true}, note:'Closed supplemental OpenCLI 2.0.3 read operations.',
+  }]};
+});
+
 
 // Registry order defines deterministic `source: "all"` fanout order.
 export const RESEARCH_SOURCE_CAPABILITIES: readonly ResearchSourceCapability[] = [
@@ -859,13 +881,13 @@ export function socialCanonicalActions(platform: Stage2SocialPlatform): readonly
  * the optional-key v2ex-api-v2.)
  */
 export const SOCIAL_BACKEND_PREFERENCE: Readonly<Record<Stage2SocialPlatform, readonly string[]>> = {
-  twitter: ['twitter-cli', 'opencli-twitter'],
-  reddit: ['reddit-cookie', 'rdt-cli', 'OpenCLI', 'reddit-oauth'],
-  xiaohongshu: ['opencli-xiaohongshu', 'xhs-cli'],
+  twitter: ['twitter-cli', 'opencli-twitter', 'opencli-extra'],
+  reddit: ['reddit-cookie', 'rdt-cli', 'OpenCLI', 'opencli-extra', 'reddit-oauth', 'opencli-reddit-dom', 'arctic-shift'],
+  xiaohongshu: ['opencli-xiaohongshu', 'xhs-cli', 'opencli-extra'],
   facebook: ['opencli'],
-  instagram: ['opencli'],
-  linkedin: ['opencli'],
-  v2ex: ['v2ex-legacy-api', 'v2ex-api-v2'],
+  instagram: ['opencli', 'opencli-extra'],
+  linkedin: ['opencli', 'opencli-extra'],
+  v2ex: ['v2ex-legacy-api', 'v2ex-api-v2', 'opencli-extra'],
 };
 
 /**

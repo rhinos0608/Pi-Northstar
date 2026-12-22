@@ -1,3 +1,4 @@
+import { openCliExtraSpec } from '../../src/social/social-core.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -109,7 +110,7 @@ test('every xhs-cli operation references an advertised canonical action', () => 
 });
 
 test('every advertised xiaohongshu action has at least one verified backend operation', () => {
-  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu.filter(action => !openCliExtraSpec('xiaohongshu',action))) {
     const opencli = OPENCLI_XIAOHONGSHU_CAPABILITY.operations.some((operation) => operation.action === action);
     const xhs = XHS_CLI_CAPABILITY.operations.some((operation) => operation.action === action);
     assert.ok(opencli || xhs, `no backend operation for ${action}`);
@@ -219,7 +220,7 @@ test('opencli argv matches the verified 2.0.3 command shapes and always uses -f 
   assert.deepEqual(opencliArgvFor('get_feed', feed, 20), ['xiaohongshu', 'feed', '--limit', '20', '-f', 'json']);
   assert.deepEqual(opencliArgvFor('get_saved', request({ action: 'get_saved' }), 20), ['xiaohongshu', 'saved', '--limit', '20', '-f', 'json']);
   assert.deepEqual(opencliArgvFor('get_notifications', request({ action: 'get_notifications' }), 20), ['xiaohongshu', 'notifications', '--limit', '20', '-f', 'json']);
-  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu.filter(action => !openCliExtraSpec('xiaohongshu',action))) {
     const argv = opencliArgvFor(action, request({ action, query: 'q', postId: 'a'.repeat(24), user: 'u1' }), 20);
     if (argv === undefined) continue;
     assert.deepEqual(argv.slice(-2), ['-f', 'json'], action);
@@ -270,7 +271,7 @@ test('xhs-cli get_comments never dispatches xhs comments or xhs hot', () => {
   assert.ok(argv.includes('--comments'));
   assert.ok(!argv.includes('comments'));
   assert.ok(!argv.includes('hot'));
-  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu.filter(action => !openCliExtraSpec('xiaohongshu',action))) {
     const candidate = xhsCliArgvFor(action, request({ action, query: 'q', postId: 'a'.repeat(24), user: 'u1' }), 20);
     if (candidate === undefined) continue;
     assert.ok(!candidate.includes('hot'), action);
@@ -285,7 +286,7 @@ test('no mutation or forbidden subcommand is ever generated for any action', () 
     'publish', 'drafts', 'draft-open', 'draft-clear', 'draft-delete',
     'ask', 'delete-note', 'creator-note-detail', 'creator-notes', 'creator-stats',
   ]);
-  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu.filter(action => !openCliExtraSpec('xiaohongshu',action))) {
     const req = request({
       action,
       query: 'q',
@@ -937,7 +938,7 @@ test('worker platforms declares only xiaohongshu', () => {
 });
 
 test('every advertised xiaohongshu action has a selector spec entry', () => {
-  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.xiaohongshu.filter(action => !openCliExtraSpec('xiaohongshu',action))) {
     const spec = selectorSpecFor('xiaohongshu', action);
     assert.ok(spec !== undefined, action);
   }

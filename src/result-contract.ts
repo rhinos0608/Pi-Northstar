@@ -236,6 +236,8 @@ export interface NorthstarSourceOutcome {
   /** Rows dropped by parseEntity — reported as invalid_entity errors. */
   invalid?: number;
   error?: Omit<NorthstarErrorV1, 'source' | 'backend'>;
+  /** Source explicitly reports incomplete coverage or truncated evidence. */
+  partial?: boolean;
   /** Fallback or limited backend contributing to `degraded` status. */
   degraded?: boolean;
   retryAfterMs?: number;
@@ -261,11 +263,12 @@ export function computeStatus(params: {
   errorCount: number;
   invalidCount: number;
   degraded: boolean;
+  partial?: boolean;
 }): ResultStatus {
-  const { entityCount, errorCount, invalidCount, degraded } = params;
+  const { entityCount, errorCount, invalidCount, degraded, partial } = params;
   if (entityCount === 0 && (errorCount > 0 || invalidCount > 0)) return 'error';
-  if (entityCount > 0 && (errorCount > 0 || invalidCount > 0)) return 'partial';
-  if (degraded) return 'degraded';
+  if (entityCount > 0 && (errorCount > 0 || invalidCount > 0 || partial)) return 'partial';
+  if (degraded || partial) return 'degraded';
   if (entityCount === 0) return 'empty';
   return 'ok';
 }
@@ -279,6 +282,7 @@ export function buildNorthstarResult(params: BuildNorthstarResultParams): Norths
   const errors: NorthstarErrorV1[] = [];
   const sources: NorthstarSourceStatusV1[] = [];
   let degraded = false;
+  let partial = false;
 
   for (const outcome of params.outcomes) {
     if (outcome.error) {
@@ -295,11 +299,12 @@ export function buildNorthstarResult(params: BuildNorthstarResultParams): Norths
       });
     }
     if (outcome.degraded) degraded = true;
+    if (outcome.partial) partial = true;
     const count = outcome.entities?.length ?? 0;
     const hasFailure = Boolean(outcome.error) || (outcome.invalid ?? 0) > 0;
     const status: ResultStatus = hasFailure
       ? (count > 0 ? 'partial' : 'error')
-      : (outcome.degraded ? 'degraded' : (count > 0 ? 'ok' : 'empty'));
+      : (outcome.partial ? (count > 0 ? 'partial' : 'degraded') : (outcome.degraded ? 'degraded' : (count > 0 ? 'ok' : 'empty')));
     const sourceStatus: NorthstarSourceStatusV1 = {
       source: outcome.source,
       backend: outcome.backend,
@@ -327,6 +332,7 @@ export function buildNorthstarResult(params: BuildNorthstarResultParams): Norths
       errorCount: errors.length,
       invalidCount,
       degraded,
+      partial,
     }),
     request: params.request,
     data: { kind: 'entities', entities },

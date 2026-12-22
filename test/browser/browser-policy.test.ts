@@ -410,3 +410,16 @@ test('validateBatchRequest rejects maxCommands above the hard cap instead of cla
   const r = validateBatchRequest({ commands, maxCommands: 20 });
   assert.equal(r.commands.length, 20);
 });
+
+test('viewport and media actions validate bounded, action-specific arguments', () => {
+  assert.deepEqual(validateBrowserRequest({action:'set_viewport',width:390,height:844,scale:2}), {action:'set_viewport',width:390,height:844,scale:2});
+  assert.deepEqual(validateBrowserRequest({action:'set_media',colorScheme:'dark',reducedMotion:true}), {action:'set_media',colorScheme:'dark',reducedMotion:true});
+  for (const raw of [
+    {action:'set_viewport',width:390},
+    {action:'set_viewport',width:390.5,height:844},
+    {action:'set_viewport',width:8000,height:8000,scale:2},
+    {action:'set_media',colorScheme:'--proxy'},
+    {action:'set_media'},
+    {action:'set_media',colorScheme:'dark',url:'http://localhost'},
+  ]) assert.throws(() => validateBrowserRequest(raw));
+});

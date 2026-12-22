@@ -726,7 +726,7 @@ async function tryRemoteImageFetch(url: string, options: NativeFetchOptions): Pr
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       ...(options.lookup !== undefined ? { lookup: options.lookup } : {}),
     });
-    const described = await describeFetchedImage(image.bytes, image.mime, options.env ?? process.env);
+    const described = await describeFetchedImage(image.bytes, image.mime, options.env ?? process.env, { signal: options.signal });
     const dims = image.width !== undefined && image.height !== undefined ? `, ${image.width}x${image.height}` : '';
     return textResult(`Image fetched (${image.mime}${dims}, ${image.bytes.byteLength} bytes)`, {
       url,

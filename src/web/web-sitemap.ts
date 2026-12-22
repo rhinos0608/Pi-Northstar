@@ -8,9 +8,8 @@
 import { fetchInit, safeResponseJson, validateHttpUrl } from '../core/http.js';
 import { type DnsLookup, resolvePublicHostname } from '../network-policy.js';
 import { BM25Index } from '../search/bm25.js';
-import { EmbeddingClient } from '../sidecar/embedding-client.js';
 import { rrfMerge } from '../search/fusion.js';
-import { acquireEmbeddingSidecar, type AcquiredSidecar } from '../sidecar/shared-sidecar.js';
+import { acquireSearchEmbeddings, type SearchEmbeddingProvider } from '../sidecar/embedding-provider.js';
 import { VectorIndex } from '../search/vector-index.js';
 
 export const TAVILY_MAP_ENDPOINT = 'https://api.tavily.com/map';
@@ -194,20 +193,12 @@ async function rankSitemapUrls(
   // Shared persistent sidecar: released (not stopped) so the Python process
   // is reused across calls. External EMBEDDING_SIDECAR_BASE_URL bypasses
   // the local lifecycle.
-  let acquired: AcquiredSidecar | undefined;
+  let acquired: SearchEmbeddingProvider | undefined;
   try {
     signal?.throwIfAborted();
-    acquired = await acquireEmbeddingSidecar(env);
+    acquired = await acquireSearchEmbeddings(env, signal);
     signal?.throwIfAborted();
-    const embeddingClient = new EmbeddingClient({
-      baseUrl: acquired.baseUrl,
-      ...(acquired.apiToken !== undefined ? { apiToken: acquired.apiToken } : {}),
-      ...(acquired.apiTokenProvider !== undefined ? { apiTokenProvider: acquired.apiTokenProvider } : {}),
-      ...(signal !== undefined ? { signal } : {}),
-    });
-    // External sidecars are caller-managed — verify reachability; the local
-    // singleton is already health-poll verified by ensureRunning.
-    if (acquired.external) await embeddingClient.health();
+    const embeddingClient = acquired;
     const vectorIndex = new VectorIndex();
     const vectors = await embeddingClient.embedBatch(docs.map((doc) => doc.text));
     signal?.throwIfAborted();

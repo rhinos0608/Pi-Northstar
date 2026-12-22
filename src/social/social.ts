@@ -17,6 +17,7 @@
 // writes. Cursors pin the backend (no switching). There is no archive or
 // generic web fallback here; only capability-declared backends run.
 
+import { openCliExtraSpec } from './social-core.js';
 import type { BackendCallResult } from '../backend.js';
 import { auxSpecFor, selectorSpecFor, type SocialSelectorField } from './social-contract.js';
 import {
@@ -62,6 +63,8 @@ import {
   OPENCLI_INSTAGRAM_CAPABILITY,
   OPENCLI_LINKEDIN_CAPABILITY,
   createOpenCliSocialWorker,
+  createOpenCliExtraWorker,
+  OPENCLI_EXTRA_CAPABILITIES,
 } from './social-opencli.js';
 import {
   v2exBackendCapabilities,
@@ -86,6 +89,7 @@ interface PlatformBackendEntry {
 }
 
 export const SOCIAL_BACKEND_REGISTRY: readonly PlatformBackendEntry[] = [
+  ...OPENCLI_EXTRA_CAPABILITIES.map(({platform,capability})=>({platforms:[platform],capability})),
   ...TWITTER_BACKEND_CAPABILITIES.map((capability) => ({
     platforms: ['twitter'] as const,
     capability,
@@ -205,6 +209,12 @@ function orderPlans(
   plans: readonly SocialBackendPlan[],
 ): SocialBackendPlan[] {
   return [...plans].sort((a, b) => {
+    // Archive snapshots and the degraded rendered-DOM backend always trail
+    // live backends, regardless of auth tier or pagination.
+    const archiveRank = Number(a.backend === 'arctic-shift') - Number(b.backend === 'arctic-shift');
+    if (archiveRank) return archiveRank;
+    const domRank = Number(a.backend === 'opencli-reddit-dom') - Number(b.backend === 'opencli-reddit-dom');
+    if (domRank) return domRank;
     const aCursor = a.pagination === 'cursor' || a.pagination === 'page' ? 0 : 1;
     const bCursor = b.pagination === 'cursor' || b.pagination === 'page' ? 0 : 1;
     if (aCursor !== bCursor) return aCursor - bCursor;
@@ -554,7 +564,7 @@ export async function executeSocial(
     throw new SocialError('invalid_request', `${platform} ${canonical} does not support timeRange`, { platform });
   }
   if (args.feedVariant !== undefined && auxSpec.feedVariant === undefined) {
-    throw new SocialError('invalid_request', `${platform} ${canonical} does not support feedVariant`, { platform });
+    throw new SocialError('invalid_request', `${platform} ${canonical} does not support feedVariant; omit it for this action${platform === "facebook" && canonical === "get_feed" ? "; use get_user_posts for a specific page or account" : ""}`, { platform });
   }
   if (args.includeReplies !== undefined && auxSpec.includeReplies === undefined) {
     throw new SocialError('invalid_request', `${platform} ${canonical} does not support includeReplies`, { platform });
@@ -591,7 +601,7 @@ export async function executeSocial(
 
   const workers = options.workers;
   const defaults = workers === undefined ? defaultWorkers(env) : undefined;
-  const worker = workers?.[platform] ?? defaults?.[platform];
+  const worker = workers?.[platform] ?? (workers === undefined && openCliExtraSpec(platform, request.action) && !(platform==='reddit'&&request.action==='get_frontpage') ? createOpenCliExtraWorker({env}) : defaults?.[platform]);
   if (worker === undefined) {
     throw new SocialError('backend_unavailable', `no social worker for ${platform}`, { platform });
   }
@@ -668,7 +678,7 @@ function buildSocialResult(
     entities.push(toNorthstarEntity(entity, platform, platform));
   }
   const notes = [...allWarnings];
-  if (page.partial) notes.push('partial: some upstream rows were dropped or truncated');
+  if (page.partial) notes.push('partial: upstream evidence or timeline coverage is incomplete');
   const envelope = buildNorthstarResult({
     request: {
       tool: 'social',
@@ -680,6 +690,7 @@ function buildSocialResult(
       {
         source: platform,
         backend: plan.backend,
+        partial: page.partial,
         ...(entities.length > 0 ? { entities } : {}),
       },
     ],

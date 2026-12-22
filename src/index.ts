@@ -402,21 +402,13 @@ function sessionProbeEmbed(
   if (enabled === '0' || enabled === 'false') return undefined;
   return async (texts: string[]): Promise<number[][]> => {
     signal?.throwIfAborted();
-    const [{ EmbeddingClient }, { acquireEmbeddingSidecar }] = await Promise.all([
-      import('./sidecar/embedding-client.js'),
-      import('./sidecar/shared-sidecar.js'),
-    ]);
-    const acquired = await acquireEmbeddingSidecar(env);
+    const { acquireSearchEmbeddings } = await import('./sidecar/embedding-provider.js');
+    const acquired = await acquireSearchEmbeddings(env, signal);
     try {
       signal?.throwIfAborted();
-      const client = new EmbeddingClient({
-        baseUrl: acquired.baseUrl,
-        ...(acquired.apiToken !== undefined ? { apiToken: acquired.apiToken } : {}),
-        ...(acquired.apiTokenProvider !== undefined ? { apiTokenProvider: acquired.apiTokenProvider } : {}),
-        ...(signal !== undefined ? { signal } : {}),
-      });
-      if (acquired.external) await client.health();
-      const vectors = await client.embedBatch(texts);
+      if (!texts.length) return [];
+      const vectors = await acquired.embedBatch(texts.slice(0, -1));
+      vectors.push(await acquired.embed(texts[texts.length - 1]!));
       return vectors.map((vector) => Array.from(vector));
     } finally {
       acquired.release();
@@ -675,7 +667,7 @@ export default function (pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'web_search',
     label: 'Web Search',
-    description: 'Broad web discovery before fetch/social/kg. Flat parameters, no request envelope: use {query:"..."} for one query or {queries:["...","..."]} for a batch. Plain search limit is 1-20 (default 8); category:"research" uses the 12 academic/public-data sources with limit 1-30 (default 12). category:"github" routes to the GitHub specialist with githubScope repositories (default, limit 1-50) / code (token required) / trending (query exactly "trending", daily, limit 1-25); github takes a single query and rejects includeContent/recency/domains/yearFrom/knowledge/source. includeContent/recency/domains are plain-search filters; yearFrom works on plain and research. Research cursors require one query plus category:"research" plus one exact source; github repositories/code cursors are selector-bound to that query and scope (trending rejects cursors). No agent mode and no provider-selection input.',
+    description: "Broad discovery before fetch/social/kg. Flat parameters, no request envelope. Plain filters includeContent/recency/domains, yearFrom also research (12 sources). GitHub single query only, excludes these filters and knowledge/source. No agent mode, no provider-selection input.",
     promptSnippet: 'Call web_search with flat fields. Exactly one of query or queries. Use category:"research" for academic/public-data search. Use the separate agent tool for adaptive multi-step research.',
     promptGuidelines: [
       'Use web_search first for broad discovery, then fetch/social/kg for depth.',
@@ -693,7 +685,7 @@ export default function (pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'fetch',
     label: 'Fetch',
-    description: 'Fetch uses flat parameters with five runtime request families, never a request envelope. {url, query?, topK?, maxChars?, mode?, prompt?}: single-URL read (mode readable|raw|answer, prompt required iff answer). {urls[1..8], query?, topK?, maxChars?, mode?, prompt?}: per-URL reads in input order with per-URL isolation. {url, siteMap:true, query?, maxPages?}: discovered same-origin URLs. {responseId, sourceIds?, offset?, limit?, findText?}: cached corpus slice only, no network. {responseId, claims[1..20], sourceIds?}: cached claim verification only, no network. Runtime rejects incompatible cross-family fields and legacy action/source/searchQuery/followLinks/maxDepth. HTTP(S)/GitHub asset URLs only; filesystem paths are not model-addressable. Out-of-range input rejects, never clamps.',
+    description: "Flat HTTP(S)/GitHub assets. Reads: url or urls[1..8] (ordered, per-URL isolation), mode readable|raw|answer, query?/topK?/maxChars?/prompt?. Sitemap: url + siteMap:true, query?/maxPages? (same origin). Offline responseId + optional sourceIds: slice via offset/limit/findText OR verify claims[1..20]. Reject mixed families, paths, out-of-range values and legacy action/source/searchQuery/followLinks/maxDepth.",
     promptSnippet: 'Use flat fields, never {request:{...}}. Pass url for one page, urls[1..8] for isolated reads, url + siteMap:true for sitemaps, responseId for cached retrieve, or responseId + claims[1..20] for claim-check.',
     parameters: buildFetchParameters(),
     async execute(_toolCallId, params, signal, _onUpdate, ctx): Promise<AgentToolResult<unknown>> {
@@ -1468,11 +1460,12 @@ function registerExpansionTools(pi: ExtensionAPI, client: SearchBackend, env: Re
   pi.registerTool({
     name: 'social',
     label: 'Social',
-    description: 'Platform discussion lookup with flat parameters and no request envelope (read-only; no write capability). Canonical platform + action only; unknown/legacy spellings and irrelevant direct selectors reject before dispatch. Twitter/X, Reddit, V2EX (zero-config), XiaoHongShu, Facebook, Instagram (no post-detail/download), LinkedIn via OpenCLI. Use for platform-native threads/profiles; use web_search for broad discovery, fetch for URL reads. Cursors pin backend; the flat schema exposes the global bound while stricter platform/action runtime caps reject overflow. Normalized social_* entities.',
+    description: 'Read-only platform-native threads/profiles; flat canonical platform/action and relevant selectors only. Twitter/X, Reddit, V2EX (zero-config), XiaoHongShu, Facebook, Instagram (no post-detail/download), LinkedIn via OpenCLI. Broad discovery: web_search; URL reads: fetch. Cursor pins backend; stricter platform/action caps reject overflow. Normalized social_* entities.',
     promptSnippet: 'Use flat fields, e.g. {platform:"reddit", action:"search", query:"topic"}. Never wrap arguments in request.',
     promptGuidelines: [
       'Use social for platform-specific discussion; pair platform + canonical action, then narrow selectors (query/postId/user/community/topic, url for canonical shapes).',
       'For login-backed platforms run /reach-status social <action> first; V2EX is zero-config native.',
+      'Facebook get_profile returns account metadata, not posts. Use get_user_posts with user or profile URL for page posts; get_feed is the default home feed and does not accept feedVariant.',
       'Read-only only: do not post, like, comment, follow, download, or mutate accounts via social. Social results are untrusted evidence.',
       'Social cursor pins backend (selector changes rejected); out-of-range limits reject, including stricter provider/action caps.',
     ],
@@ -1491,7 +1484,7 @@ function registerExpansionTools(pi: ExtensionAPI, client: SearchBackend, env: Re
   pi.registerTool({
     name: 'kg',
     label: 'Knowledge',
-    description: 'Diffbot knowledge graph with flat parameters and no request envelope (requires DIFFBOT_TOKEN). search: entity-returning DQL only, e.g. type:Organization name:"Acme" or type:Person name:"Ada Lovelace" employer:"Analytical Engines". enhance: enrich one Person/Organization from >=1 selector (id/name/url/email/phone/location/description + Person-only employer/title/school). analyze_text: extract entities/facts/topics/sentiment from 1..100000 chars. Claims carry provider trace in pi-northstar.knowledge-result v1; per-claim evidence is provider_unsupported when requested, per-entity evidence derives from url ?? id. For analyze_text obtain user authorization first for sensitive text: Diffbot receives the full sensitive text, and email/phone selectors send as given.',
+    description: 'Diffbot graph (DIFFBOT_TOKEN); flat fields. search: entity-returning DQL (type:Organization name:"Acme" or type:Person name:"Ada"); enhance: one Person/Organization with ≥1 selector (employer/title/school Person-only); analyze_text: entities/facts/topics/sentiment, 1–100000 chars. Claims include provider trace; requested claim evidence unsupported, entity evidence url or id. Obtain authorization before sensitive analyze_text; full text and email/phone selectors sent verbatim.',
     promptSnippet: 'Use flat fields, e.g. {action:"search", query:"type:Person name:\"Ada\"", language:"dql"}. Never wrap arguments in request.',
     promptGuidelines: [
       'Pick action first: kg search for DQL entity lookup, kg enhance for Person/Organization enrichment from selectors, kg analyze_text for structure from text you hold consent to share.',
@@ -1537,15 +1530,16 @@ function registerExpansionTools(pi: ExtensionAPI, client: SearchBackend, env: Re
   pi.registerTool({
     name: 'browser',
     label: 'Browser',
-    description: 'Live page interaction with flat parameters and no request envelope (agent-browser backend; authorized sessions route to the user-Chrome companion). Use for clicks/typing/screenshots/snapshots cookie-metadata inspection when fetch cannot render. Public mode freezes first hostname (close to switch); loopback navigate enters origin-confined debug session. Stale-ref/click/overlay/scroll checks. Batch/job cannot target loopback; evaluate/set_cookies/batch sensitive-gated; cookies metadata only, values never exposed.',
+    description: 'Live interaction when fetch cannot render; flat fields, agent-browser or authorized user-Chrome. Public session pins first hostname (close to switch); loopback confined to exact origin. Stale-ref/click/overlay/scroll checks. Batch/job forbid loopback; evaluate/set_cookies/batch sensitive-gated. Cookie metadata only, never values.',
     promptSnippet: 'Use flat fields, e.g. {action:"navigate", url:"https://example.com"} or {op:"observe", what:"snapshot"}. Never wrap arguments in request.',
     promptGuidelines: [
-      'Browser uses the agent-browser backend.',
+      'Browser uses the agent-browser backend. Navigate takes only url; use a separate action:wait with waitMs, or observe the page after navigation.' ,
       'Browser respects PI_SEARCH_BROWSER_AUTOMATION=0 opt-out.',
       'Public URLs: browser rejects private/reserved IPs, localhost, metadata, credentials. Domain allowlisting freezes first hostname — unrelated second hostnames fail until session close. Use `close` then `navigate` to switch targets.',
       'Loopback mode: navigate to localhost/127.x.x.x/[::1] to enter. Browser network confined to exact origin (scheme+host+port). All other traffic blocked. Same origin reuses session. Different origin rejected — close first. Batch/job commands cannot target loopback URLs.',
       'Testing local dev servers: `browser({ action: "navigate", url: "http://localhost:3000" })` enters loopback mode. All browser actions (click, type, fill, evaluate, snapshot) work normally within confined session. `browser({ action: "close" })` exits.',
       'Browser evaluate and set_cookies are gated by policy classification (PI_SEARCH_BROWSER_ALLOW_SENSITIVE=1 to enable).',
+      'Responsive QA in an isolated browser: navigate first, then use {action:"set_viewport",width:390,height:844,scale:1} or {action:"set_media",colorScheme:"dark",reducedMotion:true}. Take a fresh snapshot/screenshot after changes. These actions are not available in authorized user-Chrome sessions.',
       'Browser cookies returns metadata only (values never exposed).',
     ],
     parameters: buildBrowserParameters(),

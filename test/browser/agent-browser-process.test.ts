@@ -376,3 +376,35 @@ test('hostile parent proxy vars are overridden by adapter-controlled values', ()
   assert.equal(env.HTTPS_PROXY, undefined);
   assert.equal(env.NO_PROXY, undefined);
 });
+
+test('single commands explicitly request machine-readable JSON', async () => {
+  const executablePath = await writeStubExecutable(
+    "console.log(process.argv.includes('--json') ? JSON.stringify({success:true,data:'ok'}) : 'human-readable output');",
+  );
+  const runtimeRoot = await makeRuntimeRoot();
+  const result = await runCommand(['open', 'about:blank'], { executablePath, runtimeRoot, namespace: generateNamespace() });
+  assert.deepEqual(result, { success: true, data: 'ok' });
+});
+
+test('single and batch runner distinguish signal termination from an exit code', { skip: process.platform === 'win32' }, async () => {
+  const exe = await writeStubExecutable(`process.kill(process.pid, 'SIGTERM');`);
+  const options = { executablePath: exe, runtimeRoot: await makeRuntimeRoot(), namespace: 'signal-exit' };
+  const single = await runCommand(['snapshot'], options);
+  assert.equal(single.success, false);
+  assert.match(String(single.error), /terminated by signal SIGTERM/);
+  const [batch] = await runBatchStdin([{ args: ['snapshot'] }], options);
+  assert.equal(batch?.success, false);
+  assert.match(String(batch?.error), /terminated by signal SIGTERM/);
+});
+test('in-flight browser abort returns cancellation, not a null exit code', async () => {
+  const runtimeRoot = await makeRuntimeRoot();
+  const ready = join(runtimeRoot, 'abort-ready');
+  const exe = await writeStubExecutable(`require('node:fs').writeFileSync(${JSON.stringify(ready)}, ''); setTimeout(() => {}, 30000);`);
+  const controller = new AbortController();
+  const pending = runCommand(['snapshot'], { executablePath: exe, runtimeRoot, namespace: 'abort-exit', signal: controller.signal });
+  await waitForChildReady(ready);
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.success, false);
+  assert.equal(result.error, 'Command aborted');
+});

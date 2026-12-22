@@ -221,7 +221,7 @@ test('backend operations never reference unadvertised Reddit actions', () => {
   const advertised = new Set([
     'search', 'get_post', 'get_thread', 'get_comments', 'get_comment_replies', 'get_profile',
     'get_user_posts', 'get_user_comments', 'get_feed', 'get_trending', 'get_saved',
-    'get_community', 'get_community_posts',
+    'get_community', 'get_community_posts', 'get_frontpage',
   ]);
   for (const backend of REDDIT_BACKEND_CAPABILITIES) {
     for (const operation of backend.operations) {
@@ -253,6 +253,7 @@ test('public action orders cookie, anonymous, then api_key plans', async () => {
     'OpenCLI:anonymous',
     'rdt-cli:anonymous',
     'reddit-oauth:api_key',
+    'opencli-reddit-dom:anonymous',
   ]);
 });
 
@@ -272,6 +273,7 @@ test('without credentials only anonymous CLI plans are declared', async () => {
   assert.deepEqual(plans.map((plan) => `${plan.backend}:${plan.authTier}`), [
     'OpenCLI:anonymous',
     'rdt-cli:anonymous',
+    'opencli-reddit-dom:anonymous',
   ]);
 });
 
@@ -286,21 +288,21 @@ test('oauth plan appears only with API credentials and only for public actions',
 test('backends without a mapping for the action are skipped, not fatal', async () => {
   const worker = createRedditWorker({ env: { REDDIT_COOKIE: 'a=b' }, runCli: cliRecorder().runCli });
   const plans = await worker.plans(req({ platform: 'reddit', action: 'get_comment_replies', commentId: 't1_cdef1234', limit: 5 }), {});
-  assert.deepEqual(plans.map((plan) => plan.backend), ['reddit-cookie']);
+  assert.deepEqual(plans.map((plan) => plan.backend), ['reddit-cookie','arctic-shift']);
 });
 
 test('feed variants skip backends that cannot honor them instead of mis-serving', async () => {
   const worker = createRedditWorker({ env: {}, runCli: cliRecorder().runCli });
   const plain = await worker.plans(req({ platform: 'reddit', action: 'get_feed', limit: 5 }), {});
-  assert.deepEqual(plain.map((plan) => plan.backend), ['OpenCLI', 'rdt-cli']);
+  assert.deepEqual(plain.map((plan) => plan.backend), ['OpenCLI', 'rdt-cli','opencli-reddit-dom']);
   // popular is native-only: CLI backends opt out rather than serve home/feed.
   const popular = await worker.plans(req({ platform: 'reddit', action: 'get_feed', feedVariant: 'popular', limit: 5 }), {});
-  assert.deepEqual(popular.map((plan) => plan.backend), []);
+  assert.deepEqual(popular.map((plan) => plan.backend), ['opencli-reddit-dom']);
   const all = await worker.plans(req({ platform: 'reddit', action: 'get_feed', feedVariant: 'all', limit: 5 }), {});
-  assert.deepEqual(all.map((plan) => plan.backend), ['rdt-cli']);
+  assert.deepEqual(all.map((plan) => plan.backend), ['rdt-cli','opencli-reddit-dom']);
   // rdt trending is always popular: hot opts it out, OpenCLI serves.
   const hot = await worker.plans(req({ platform: 'reddit', action: 'get_trending', feedVariant: 'hot', limit: 5 }), {});
-  assert.deepEqual(hot.map((plan) => plan.backend), ['OpenCLI']);
+  assert.deepEqual(hot.map((plan) => plan.backend), ['OpenCLI','opencli-reddit-dom']);
 });
 
 // ── Cursor pinning ──
@@ -418,6 +420,7 @@ test('no mutation command reaches the subprocess runner for any read action', as
   ];
   for (const input of inputs) {
     for (const plan of await worker.plans(validateSocialRequest(input).request, {})) {
+      if (plan.backend === 'arctic-shift') continue;
       await plan.execute();
     }
   }
@@ -932,4 +935,75 @@ test('rdt-cli search rejects option-shaped query without spawning', async () => 
     },
   );
   assert.equal(calls.length, 0);
+});
+
+
+test('Arctic Shift fallback normalizes archived threads and never receives Reddit credentials', async () => {
+  const calls: string[] = [];
+  const worker = createRedditWorker({
+    env: { REDDIT_COOKIE: 'session=secret', REDDIT_CLIENT_SECRET:'secret' },
+    archiveGet: async (url, headers) => {
+      calls.push(url);
+      assert.equal(new URL(url).origin, 'https://arctic-shift.photon-reddit.com');
+      assert.equal(Object.keys(headers).some(k => /cookie|authorization/i.test(k)), false);
+      if(url.includes('/posts/ids')) return {data:[{id:'abc123',title:'Archived post',subreddit:'test',author:'example',created_utc:1700000000}]};
+      return {data:[{kind:'t1',data:{id:'def456',body:'Example comment',link_id:'t3_abc123',parent_id:'t3_abc123',author:'example',created_utc:1700000001}}]};
+    },
+  });
+  const request = req({platform:'reddit',action:'get_thread',postId:'abc123',limit:3});
+  const plan=(await worker.plans(request,{})).find(p=>p.backend==='arctic-shift')!;
+  assert.ok(plan);
+  const result=worker.normalize(request,plan,await plan.execute());
+  assert.equal(validateSocialPage(result).ok,true);
+  assert.equal(result.entities.length,2);
+  assert.equal(result.entities[0]?.kind,'social_post');
+  assert.equal(result.entities[1]?.kind,'social_comment');
+  assert.match(result.warnings.join(' '),/archived Reddit data/);
+  assert.equal(calls.length,2);
+  assert.equal(new URL(calls[1]!).searchParams.get('limit'),'2');
+});
+
+test('Arctic Shift restricts search scope, live account state, ranks and cursor switching', async () => {
+  let url='';
+  const worker=createRedditWorker({env:{},archiveGet:async u=>{url=u;return {data:[]};}});
+  for(const input of [
+    {action:'search',query:'unscoped keyword'},
+    {action:'get_saved'},
+    {action:'get_feed'},
+    {action:'get_community_posts',community:'python',sort:'top'},
+  ] as const){
+    assert.ok(!(await worker.plans(req({platform:'reddit',...input}),{})).some(p=>p.backend==='arctic-shift'));
+  }
+  const request=req({platform:'reddit',action:'search',query:'subreddit:python asyncio',sort:'new',limit:3});
+  const plan=(await worker.plans(request,{})).find(p=>p.backend==='arctic-shift')!;
+  assert.ok(plan);
+  await plan.execute();
+  assert.equal(new URL(url).searchParams.get('subreddit'),'python');
+  assert.equal(new URL(url).searchParams.get('query'),'asyncio');
+  assert.equal(new URL(url).searchParams.get('limit'),'3');
+  assert.ok(!(await worker.plans({...request,cursor:cursorFor(request,'rdt-cli')},{})).some(p=>p.backend==='arctic-shift'));
+});
+
+
+test('rendered Reddit plan maps exact search selectors and preserves partial thread evidence', async () => {
+  const calls:string[][]=[];
+  const worker=createRedditWorker({env:{},runCli:async (_command,args)=>{
+    calls.push([...args]);
+    return [{post:{id:'abc123',title:'Fixture post',permalink:'/r/test/comments/abc123/title/',num_comments:2},comments:[{id:'def456',body:'Visible comment',link_id:'t3_abc123',parent_id:'t3_abc123'}],partial:true}];
+  }});
+  const search=req({platform:'reddit',action:'search',query:'test term',sort:'new',timeRange:'week',limit:3});
+  const searchPlan=(await worker.plans(search,{})).find(p=>p.backend==='opencli-reddit-dom')!;
+  await searchPlan.execute();
+  assert.deepEqual(calls[0],['reddit','atlas-search','test term','--sort','new','--time','week','--limit','3','-f','json']);
+  const thread=req({platform:'reddit',action:'get_thread',postId:'abc123',limit:3});
+  const threadPlan=(await worker.plans(thread,{})).find(p=>p.backend==='opencli-reddit-dom')!;
+  const page=worker.normalize(thread,threadPlan,await threadPlan.execute());
+  assert.equal(page.entities.length,2);
+  assert.equal(page.partial,true);
+  assert.match(page.warnings.join(' '),/rendered Reddit interface/);
+  assert.equal(validateSocialPage(page).ok,true);
+  const front=req({platform:'reddit',action:'get_frontpage',limit:2});
+  const frontPlan=(await worker.plans(front,{})).find(p=>p.backend==='opencli-reddit-dom')!;
+  await frontPlan.execute();
+  assert.deepEqual(calls.at(-1),['reddit','atlas-all','--limit','2','-f','json']);
 });

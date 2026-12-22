@@ -1,3 +1,4 @@
+import { openCliExtraSpec } from '../../src/social/social-core.js';
 // Tests for the Stage 2 Twitter social worker (src/social-twitter.ts).
 // Covers: closed argv mapping (no download/write/file-output/mutation
 // tokens), backend plan ordering and capability coverage, sanitized Python
@@ -153,7 +154,7 @@ const OPENCLI_NOTIFICATION = [
 // ── Capability coverage ──
 
 test('every advertised twitter action has at least one verified backend operation', () => {
-  for (const action of SOCIAL_CANONICAL_ACTIONS.twitter) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.twitter.filter(action => !openCliExtraSpec('twitter',action))) {
     const supported = TWITTER_BACKEND_CAPABILITIES.some((capability) => backendSupportsAction(capability, action));
     assert.ok(supported, `${action} has no backend operation`);
   }
@@ -234,7 +235,7 @@ test('opencli twitter argv always ends with -f json and never yaml', () => {
     get_followers: { user: 'authora' },
     get_following: { user: 'authora' },
   };
-  for (const action of SOCIAL_CANONICAL_ACTIONS.twitter) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.twitter.filter(action => !openCliExtraSpec('twitter',action))) {
     const args = openCliTwitterArgs(request(action, selectorFor[action] ?? {}));
     assert.deepEqual(args.slice(-2), ['-f', 'json'], `${action}: opencli must use -f json`);
     assert.equal(args.some((arg) => arg === 'yaml'), false, `${action}: yaml leaked into argv`);
@@ -262,7 +263,7 @@ test('no mutation/download/file-output token appears in generated argv', () => {
     get_followers: { user: 'authora' },
     get_following: { user: 'authora' },
   };
-  for (const action of SOCIAL_CANONICAL_ACTIONS.twitter) {
+  for (const action of SOCIAL_CANONICAL_ACTIONS.twitter.filter(action => !openCliExtraSpec('twitter',action))) {
     let twitterArgv: string[];
     try {
       twitterArgv = twitterCliArgs(request(action, selectorFor[action] ?? {}));

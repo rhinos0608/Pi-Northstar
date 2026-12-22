@@ -14,15 +14,16 @@
 // Completeness: `get_post` returns exactly one post entity; `get_thread`
 // returns the root post first, then comments in source structural order.
 // Listing actions carry truthful `after` cursors; thread trees never do.
-// No archive, web, or other fallback backend exists in this module, and no
+// Arctic Shift provides a final public archive fallback; no
 // mutation command (save/upvote/comment/login/open/export) is ever spawned.
 
+import { fetchJsonNoRedirect } from '../core/http.js';
 import { spawnCliCommand } from '../process/cli-command.js';
 import { createHash } from 'node:crypto';
 import { cookieHeaderForUrl } from '../chrome/cookie-jar.js';
 import { requireCliPositional } from './social-cli-safety.js';
 import { buildPythonChildEnvironment } from '../process/python-child-env.js';
-import { openCliChildEnv } from './social-opencli.js';
+import { openCliChildEnv, unwrapOpenCliPayload } from './social-opencli.js';
 import {
   SocialError,
   decodeSocialCursor,
@@ -42,6 +43,8 @@ import {
   type SocialRequest,
 } from './social-contract.js';
 
+export const ARCTIC_SHIFT_BACKEND = 'arctic-shift';
+const ARCTIC_SHIFT_BASE = 'https://arctic-shift.photon-reddit.com';
 const REDDIT_WWW_BASE = 'https://www.reddit.com';
 const REDDIT_OAUTH_BASE = 'https://oauth.reddit.com';
 const REDDIT_TOKEN_URL = 'https://www.reddit.com/api/v1/access_token';
@@ -155,6 +158,26 @@ export const REDDIT_BACKEND_CAPABILITIES: readonly BackendCapability[] = [
       op('get_community_posts', ['/r/:community/:sort.json'], ['api_key'], 'cursor'),
     ],
   },
+  {
+    name: ARCTIC_SHIFT_BACKEND, type: 'native',
+    operations: [
+      op('search', ['/api/posts/search'], ['anonymous'], 'none'),
+      op('get_post', ['/api/posts/ids'], ['anonymous'], 'none'),
+      op('get_thread', ['/api/posts/ids','/api/comments/tree'], ['anonymous'], 'none'),
+      op('get_comments', ['/api/posts/ids','/api/comments/tree'], ['anonymous'], 'none'),
+      op('get_comment_replies', ['/api/comments/ids','/api/comments/tree'], ['anonymous'], 'none'),
+      op('get_user_posts', ['/api/posts/search'], ['anonymous'], 'none'),
+      op('get_user_comments', ['/api/comments/search'], ['anonymous'], 'none'),
+      op('get_community', ['/api/subreddits/search'], ['anonymous'], 'none'),
+      op('get_community_posts', ['/api/posts/search'], ['anonymous'], 'none'),
+    ],
+  },
+  {
+    name: 'opencli-reddit-dom', type: 'external', command:'opencli',
+    operations: [
+      ...(['search','get_post','get_thread','get_comments','get_user_posts','get_user_comments','get_feed','get_trending','get_community_posts','get_frontpage'] as const).map(action=>op(action,['reddit atlas-rendered'],action==='get_feed'?['cookie']:['anonymous'],'none')),
+    ],
+  },
 ];
 
 // ── Injectable execution surface (tests supply fixtures) ──
@@ -174,6 +197,7 @@ export type RedditCliRunner = (
 export interface RedditWorkerDeps {
   env?: Record<string, string | undefined>;
   httpGet?: RedditHttpGet;
+  archiveGet?: RedditHttpGet;
   requestToken?: (env: Record<string, string | undefined>, signal?: AbortSignal) => Promise<string>;
   runCli?: RedditCliRunner;
 }
@@ -213,11 +237,47 @@ export function createRedditWorker(deps: RedditWorkerDeps = {}): SocialPlatformW
       addAnonymousTier({ add, request, context, authRequired, hasCredential: false });
       addApiTier({ add, request, context, authRequired, hasCredential: hasOAuth });
 
+      if (!request.cursor) add(() => domPlan(request, context));
+      if (request.action==='get_frontpage'&&!request.cursor) candidates.push({backend:'opencli-extra',authTier:'anonymous',pagination:'none',async execute(signal){
+        return (runCli??defaultRunner)('opencli',['reddit','frontpage','--limit',String(request.limit),'-f','json'],{signal:signal??context.signal});
+      }});
+      if (!authRequired && !request.cursor) add(() => archivePlan(request, context));
       return candidates;
     },
 
     normalize(request, plan, payload): SocialPageV1 {
-      return normalizeRedditPayload(request, plan, payload);
+      let input=payload;
+      let domPartial=false;
+      const domWarnings:string[]=[];
+      if(plan.backend==='opencli-reddit-dom' && ['get_post','get_thread','get_comments'].includes(request.action)){
+        const rows=Array.isArray(payload)?payload:isRecord(payload)&&Array.isArray(payload.data)?payload.data:[];
+        const row=rows[0];
+        if(!isRecord(row)||!isRecord(row.post))throw new SocialError('malformed_upstream','Rendered detail missing verified post');
+        input={data:{post:row.post,comments:Array.isArray(row.comments)?row.comments:[]}};
+        domPartial=row.partial===true;
+      }
+      if(request.action==='get_frontpage'&&plan.backend==='opencli-extra'&&Array.isArray(input)){
+        const rows=Array.isArray(payload)?payload:[];
+        const before=rows.length;
+        const kept=rows.flatMap(row=>{
+          if(!isRecord(row)||typeof row.url!=='string')return [];
+          try{const u=new URL(row.url);const m=/^\/r\/[^/]+\/comments\/([a-z0-9]+)(?:\/|$)/i.exec(u.pathname);
+          return u.origin===REDDIT_WWW_BASE&&m?[{...row,id:m[1],permalink:u.pathname,score:row.upvotes}]:[];}catch{return [];}
+        });
+        if(kept.length===0&&before>0)throw new SocialError('malformed_upstream','Frontpage rows carry no recognized reddit permalink',{platform:'reddit',backend:'opencli-extra'});
+        if(kept.length<before){domPartial=true;domWarnings.push('Some frontpage rows were external links or lacked a recognized permalink and were dropped.');}
+        input=kept;
+      }
+      const normalized=normalizeRedditPayload(request, plan, input);
+      if(plan.backend==='opencli-reddit-dom'){
+        normalized.warnings.unshift('Read from rendered Reddit interface; only loaded visible content is represented.');
+        if(domPartial){normalized.partial=true;normalized.warnings.push('Rendered comment tree may be incomplete.');}
+      }
+      if(domWarnings.length>0)normalized.warnings.push(...domWarnings);
+      if (plan.backend === ARCTIC_SHIFT_BACKEND) {
+        normalized.warnings.unshift('Arctic Shift archived Reddit data; current availability, edits, deletion status, scores and completeness are not verified. Listings are chronological, not live rankings.');
+      }
+      return normalized;
     },
   };
 
@@ -254,6 +314,106 @@ export function createRedditWorker(deps: RedditWorkerDeps = {}): SocialPlatformW
   function addApiTier(tier: TierInput): void {
     if (tier.authRequired || !tier.hasCredential) return;
     tier.add(() => oauthPlan(tier.request, tier.context));
+  }
+
+  function domPlan(request: SocialRequest, context: SocialExecutionContext): SocialBackendPlan {
+    const args:string[]=['reddit'];
+    const action=request.action;
+    const unsupported=()=>new SocialError('unsupported_action','No rendered route for this request',{platform:'reddit',backend:'opencli-reddit-dom'});
+    switch(action){
+      case 'search':args.push('atlas-search',requireCliPositional(requireQuery(request),'query','reddit'),'--sort',request.sort??'relevance','--time',request.timeRange??'all');break;
+      case 'get_post':case 'get_thread':case 'get_comments':args.push('atlas-'+action.slice(4),stripFullname(requirePostId(request),'t3'));break;
+      case 'get_user_posts':case 'get_user_comments':args.push(action==='get_user_posts'?'atlas-user-posts':'atlas-user-comments',requireUser(request));break;
+      case 'get_community_posts':args.push('atlas-community',requireCommunity(request),'--sort',request.sort??'hot');break;
+      case 'get_frontpage':args.push('atlas-all');break;
+      case 'get_feed':args.push(request.feedVariant==='all'?'atlas-all':request.feedVariant==='popular'?'atlas-popular':'atlas-home');break;
+      case 'get_trending':args.push(request.feedVariant==='hot'?'atlas-hot':'atlas-popular');break;
+      default:throw unsupported();
+    }
+    args.push('--limit',String(request.limit),'-f','json');
+    return {backend:'opencli-reddit-dom',authTier:action==='get_feed'?'cookie':'anonymous',pagination:'none',async execute(signal){
+      return (runCli??defaultRunner)('opencli',args,{signal:signal??context.signal});
+    }};
+  }
+
+  function archivePlan(request: SocialRequest, context: SocialExecutionContext): SocialBackendPlan {
+    const unsupported = () => new SocialError('unsupported_action','Arctic Shift cannot serve this Reddit action or selector',{platform:'reddit',backend:ARCTIC_SHIFT_BACKEND});
+    const action=request.action;
+    const operation=REDDIT_BACKEND_CAPABILITIES.find(b=>b.name===ARCTIC_SHIFT_BACKEND)?.operations.find(o=>o.action===action);
+    if (!operation) throw unsupported();
+    const params:Record<string,string>={limit:String(request.limit),sort:'desc'};
+    let path='';
+    if(action==='search') {
+      // Arctic Shift cannot run unscoped keyword searches. Preserve the Reddit
+      // query's explicit author/subreddit filters, reject other search syntax.
+      const query=requireQuery(request);
+      const tokens=query.match(/(?:[^\s"]+|"[^"]*")+/g)??[];
+      const terms:string[]=[];
+      for(const token of tokens){
+        const match=/^(subreddit|author):([A-Za-z0-9_]{3,20})$/i.exec(token);
+        if(match){
+          const k=match[1]!.toLowerCase();
+          if(params[k]!==undefined) throw unsupported();
+          params[k]=match[2]!;
+        } else if(token.includes(':') || /^(AND|OR|NOT)$/i.test(token)) throw unsupported();
+        else terms.push(token);
+      }
+      if(!params.subreddit&&!params.author) throw unsupported();
+      if(terms.length) params.query=terms.join(' ');
+      if(request.sort && !['new','relevance'].includes(request.sort)) throw unsupported();
+      if(request.timeRange && request.timeRange!=='all'){
+        const seconds:Record<string,number>={hour:3600,day:86400,week:604800,month:2592000,year:31536000};
+        const duration=seconds[request.timeRange];
+        if(!duration) throw unsupported();
+        params.after=String(Math.floor(Date.now()/1000)-duration);
+      }
+      path='/api/posts/search';
+    } else if(action==='get_user_posts'||action==='get_user_comments'){
+      params.author=requireUser(request);
+      path=action==='get_user_posts'?'/api/posts/search':'/api/comments/search';
+    } else if(action==='get_community_posts'){
+      if(request.sort && request.sort!=='new') throw unsupported();
+      params.subreddit=requireCommunity(request);path='/api/posts/search';
+    } else if(action==='get_community'){
+      params.subreddit=requireCommunity(request);params.limit='1';delete params.sort;path='/api/subreddits/search';
+    }
+    const get=async(path:string,params:Record<string,string>,signal?:AbortSignal):Promise<unknown[]>=>{
+      const url=ARCTIC_SHIFT_BASE+path+'?'+new URLSearchParams(params);
+      const headers={'Accept':'application/json','User-Agent':USER_AGENT};
+      const data=deps.archiveGet?await deps.archiveGet(url,headers,signal):await fetchJsonNoRedirect(url,headers,signal,15000);
+      if(!isRecord(data)||!Array.isArray(data.data)) throw new SocialError('malformed_upstream','Arctic Shift response missing data array',{platform:'reddit',backend:ARCTIC_SHIFT_BACKEND});
+      return data.data;
+    };
+    const lookup=async(kind:'posts'|'comments',id:string,signal?:AbortSignal)=>{
+      const rows=await get('/api/'+kind+'/ids',{ids:id},signal);
+      const row=rows.find(r=>isRecord(r)&&r.id===id);
+      if(!isRecord(row)) throw new SocialError('not_found','Requested item absent from Arctic Shift archive',{platform:'reddit',backend:ARCTIC_SHIFT_BACKEND});
+      return row;
+    };
+    return {backend:ARCTIC_SHIFT_BACKEND,authTier:'anonymous',pagination:'none',async execute(signal){
+      const active=signal??context.signal;
+      if(path){
+        const rows=await get(path,params,active);
+        if(action==='get_community'){
+          const row=rows.find(r=>isRecord(r)&&typeof r.display_name==='string'&&r.display_name.toLowerCase()===params.subreddit!.toLowerCase());
+          if(!row) throw new SocialError('not_found','Subreddit absent from Arctic Shift archive',{platform:'reddit',backend:ARCTIC_SHIFT_BACKEND});
+          return row;
+        }
+        return rows;
+      }
+      if(action==='get_comment_replies'){
+        const id=stripFullname(requireCommentIdPublic(request),'t1');
+        const root=await lookup('comments',id,active);
+        if(typeof root.link_id!=='string'||!REDDIT_ID_RE.test(root.link_id)) throw new SocialError('malformed_upstream','Archived comment missing valid parent post');
+        const replies=request.limit>1?await get('/api/comments/tree',{link_id:root.link_id,parent_id:'t1_'+id,limit:String(request.limit-1)},active):[];
+        return [{...root,replies}];
+      }
+      const id=stripFullname(requirePostId(request),'t3');
+      const post=await lookup('posts',id,active);
+      const n=action==='get_thread'?request.limit-1:request.limit;
+      const comments=action==='get_post'||n===0?[]:await get('/api/comments/tree',{link_id:'t3_'+id,limit:String(n)},active);
+      return {data:{post,comments}};
+    }};
   }
 
   function cursorAfterFor(request: SocialRequest, backend: string): string | undefined {
@@ -924,11 +1084,22 @@ export async function runRedditCli(
   });
 
   if (result.code !== 0) {
+    if(command==='opencli'&&(args[1]?.startsWith('atlas-')||args[1]==='frontpage')){
+      try{unwrapOpenCliPayload(JSON.parse(result.stdout),'reddit','opencli-reddit-dom');}catch(e){if(e instanceof SocialError)throw e;}
+    }
     throw new SocialError('backend_unavailable', `${command} exited with code ${result.code}`, { platform: 'reddit', backend: backendNameForCommand(command) });
   }
   try {
-    return JSON.parse(result.stdout) as unknown;
+    const parsed: unknown = JSON.parse(result.stdout);
+    if (command === 'opencli') {
+      const unwrapped = unwrapOpenCliPayload(parsed, 'reddit', 'OpenCLI');
+      // Older Reddit read responses carry nested post/comments/listing objects;
+      // those have an established normalizer. Current 2.x row lists unwrap.
+      return Array.isArray(unwrapped) ? unwrapped : parsed;
+    }
+    return parsed;
   } catch (error) {
+    if (error instanceof SocialError) throw error;
     throw new SocialError('malformed_upstream', `${command} did not return valid JSON output`, { platform: 'reddit', backend: backendNameForCommand(command), cause: error });
   }
 }
@@ -1356,6 +1527,7 @@ function normalizeListing(request: SocialRequest, plan: SocialBackendPlan, paylo
 function resolvePostPermalink(row: Record<string, unknown>): string | undefined {
   if (typeof row.permalink === 'string') return `${REDDIT_WWW_BASE}${row.permalink}`;
   if (typeof row.url === 'string' && row.url.startsWith(`${REDDIT_WWW_BASE}/`)) return row.url;
+  if (typeof row.id==='string' && /^[a-z0-9]{4,12}$/i.test(row.id)) return REDDIT_WWW_BASE+'/comments/'+row.id+'/';
   return undefined;
 }
 

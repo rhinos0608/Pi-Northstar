@@ -11,9 +11,10 @@ import {
 import { isOpenAICompatibleVisionConfigured } from '../../src/media-vision/openai-compatible.js';
 
 describe('vision eligibility order', () => {
-  it('fixed route order is native -> openai-compatible -> gemini -> gemini-web', () => {
+  it('fixed route order is native -> local-visionpsy2 -> openai-compatible -> gemini -> gemini-web', () => {
     assert.deepEqual([...VISION_TIER_ORDER], [
       'native',
+      'local-visionpsy2',
       'openai-compatible',
       'gemini',
       'gemini-web',
@@ -136,4 +137,11 @@ describe('env helpers', () => {
   it('from-env resolves native-only when empty', () => {
     assert.deepEqual(resolveVisionEligibilityFromEnv({}), ['native']);
   });
+});
+
+it('explicit local selection excludes configured external tiers; endpoint is still an opt-in', () => {
+  const env = {PI_VISION_OPENAI_COMPAT_BASE_URL:'https://example.com/v1',PI_VISION_OPENAI_COMPAT_MODEL:'m',PI_VISION_GEMINI_ENABLED:'1',GEMINI_API_KEY:'test',PI_VISION_GEMINI_WEB_ENABLED:'1'};
+  assert.deepEqual(resolveVisionEligibilityFromEnv({...env,PI_VISION_BACKEND:'local'}), ['native','local-visionpsy2']);
+  assert.deepEqual(resolveVisionEligibilityFromEnv({...env,PI_VISION_BACKEND:'openai-compatible'}), ['native','openai-compatible']);
+  assert.deepEqual(resolveVisionEligibilityFromEnv({...env,PI_VISION_BACKEND:'invalid'}), ['native']);
 });

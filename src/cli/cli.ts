@@ -32,7 +32,7 @@ const JOBS_USAGE =
 const SOCIAL_SEARCH_USAGE =
   "northstar social search --platform PLATFORM --query QUERY [--post-id ID] [--comment-id ID] [--user USER] [--community COMMUNITY] [--topic TOPIC] [--url URL] [--feed-variant VARIANT] [--sort SORT] [--time-range RANGE] [--include-replies] [--limit N] [--cursor CURSOR] [--json|--agent]";
 const SOCIAL_READ_USAGE =
-  "northstar social read --platform PLATFORM --action get_post|get_thread|get_comments|get_profile|get_community|get_feed|get_followers|get_user_posts|get_trending|get_community_posts [--query QUERY] [--post-id ID] [--comment-id ID] [--user USER] [--community COMMUNITY] [--topic TOPIC] [--url URL] [--feed-variant VARIANT] [--sort SORT] [--time-range RANGE] [--include-replies] [--limit N] [--cursor CURSOR] [--json|--agent]";
+  "northstar social read --platform PLATFORM --action ACTION [--query QUERY] [--post-id ID] [--comment-id ID] [--user USER] [--community COMMUNITY] [--topic TOPIC] [--url URL] [--feed-variant VARIANT] [--sort SORT] [--time-range RANGE] [--include-replies] [--limit N] [--cursor CURSOR] [--json|--agent]";
 
 const SOCIAL_VALUE_FLAGS: Readonly<Record<string, string>> = {
   "--platform": "platform",

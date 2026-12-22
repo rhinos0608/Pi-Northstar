@@ -10,8 +10,10 @@
 // keyframe source yields evidence-only (metadata + transcript) with warnings;
 // no yt-dlp/ffmpeg invocation happens without the exact-'1' opt-in.
 
+import { describeLocalVision, LOCAL_VISION_TIER } from './local-vision.js';
 import {
   eligibleTiersAfterFailure,
+  isLegacyVisionSelection,
   resolveVisionEligibilityFromEnv,
   type VisionTier,
 } from './eligibility.js';
@@ -177,6 +179,7 @@ export interface FetchVideoAnalysisSeams {
     | undefined;
   /** OpenAI-compatible fetch seam for the default keyframe describer. */
   openaiFetch?: VisionFetchFn | undefined;
+  localDescribe?: ((frame: VideoKeyframe) => Promise<string | undefined>) | undefined;
   /** Synthesis override (default: synthesizeVideoEvidence, tier-gated). */
   synthesize?: ((evidenceText: string) => Promise<{ text: string; model: string } | undefined>) | undefined;
   runner?: FrameRunner | undefined;
@@ -279,7 +282,7 @@ export async function runFetchVideoAnalysis(
   // vision tier can describe them; otherwise no child process ever spawns.
   const eligible = resolveVisionEligibilityFromEnv(env);
   const describableTiers: VisionTier[] = eligible.filter(
-    (tier) => tier === 'openai-compatible' || tier === 'gemini',
+    (tier) => tier === LOCAL_VISION_TIER || tier === 'openai-compatible' || tier === 'gemini',
   );
   const isLocalFile = isLocalVideoFile(url);
   const keyframesRequested = framesOptIn && !isLocalFile && isYoutubeFetchVideoUrl(url);
@@ -298,7 +301,11 @@ export async function runFetchVideoAnalysis(
     for (const tier of describableTiers) {
       if (!remaining.includes(tier)) continue;
       try {
-        if (tier === 'openai-compatible') {
+        if (tier === LOCAL_VISION_TIER) {
+          const text = seams.localDescribe !== undefined ? await seams.localDescribe(frame) : await describeLocalVision(frame.bytes,frame.mimeType,'Describe this video frame factually.',env,signal);
+          if (text?.trim()) return {text:text.trim()};
+          remaining = eligibleTiersAfterFailure(remaining,tier);
+        } else if (tier === 'openai-compatible') {
           const config = resolveOpenAICompatibleVisionConfig(env);
           const modelId = config?.modelIds[0];
           if (config === null || modelId === undefined) {
@@ -522,7 +529,7 @@ export async function runFetchVideoAnalysis(
     }
     const text = pipeline.evidence.map((entry) => entry.text).join('\n\n');
     const keyframeCount = pipeline.evidence.filter((entry) => entry.kind === 'keyframe').length;
-    if (keyframeCount === 0 && isGeminiVideoEnabled(env)) {
+    if (keyframeCount === 0 && isLegacyVisionSelection(env) && isGeminiVideoEnabled(env)) {
       const geminiVideo = await runGeminiVideoFallback(admitted.path, admitted.byteLength, basename);
       if (geminiVideo !== undefined) {
         return {

@@ -1,19 +1,21 @@
 // Plan D task D1: deterministic vision-provider eligibility (pure function).
 //
-// Route order is fixed: native -> configured OpenAI-compatible vision ->
+// Route order is fixed: native -> explicitly selected local vision OR configured OpenAI-compatible vision ->
 // Gemini (Developer API or Vertex) -> Gemini Web (disabled default, last
 // resort). Eligibility derives from operator configuration only. Runtime
 // policy/auth failure never broadens eligibility: failure drops the failed
 // tier (fail-closed subset), it never unlocks a tier that was unconfigured.
 
+import { isLocalVisionSelected, LOCAL_VISION_TIER } from './local-vision.js';
 import { isOpenAICompatibleVisionConfigured } from './openai-compatible.js';
 
 /** Vision routing tiers in preference order. `native` is always eligible. */
-export type VisionTier = 'native' | 'openai-compatible' | 'gemini' | 'gemini-web';
+export type VisionTier = 'native' | 'local-visionpsy2' | 'openai-compatible' | 'gemini' | 'gemini-web';
 
 /** Fixed route order. `native` first; `gemini-web` last and only when enabled. */
 export const VISION_TIER_ORDER: readonly VisionTier[] = [
   'native',
+  LOCAL_VISION_TIER,
   'openai-compatible',
   'gemini',
   'gemini-web',
@@ -35,6 +37,9 @@ export const VERTEX_PROJECT_ENV_VARS: readonly string[] = [
 export const GEMINI_WEB_ENABLED_ENV_VAR = 'PI_VISION_GEMINI_WEB_ENABLED';
 
 export type VisionEnv = NodeJS.ProcessEnv | Record<string, string | undefined>;
+export function isLegacyVisionSelection(env: VisionEnv = process.env): boolean {
+  return !env.PI_VISION_BACKEND || env.PI_VISION_BACKEND === "legacy";
+}
 
 /** True when the exact Gemini opt-in is set plus a Developer key or Vertex project. */
 export function isGeminiConfigured(env: VisionEnv = process.env): boolean {
@@ -74,6 +79,10 @@ export function resolveVisionEligibility(input: VisionEligibilityInput): VisionT
 
 /** Eligibility straight from operator environment (convenience wrapper). */
 export function resolveVisionEligibilityFromEnv(env: VisionEnv = process.env): VisionTier[] {
+  // The explicitly selected local backend never falls through to an HTTP/cloud endpoint.
+  if (isLocalVisionSelected(env)) return ['native', LOCAL_VISION_TIER];
+  if (env.PI_VISION_BACKEND === 'openai-compatible') return isOpenAICompatibleVisionConfigured(env) ? ['native', 'openai-compatible'] : ['native'];
+  if (env.PI_VISION_BACKEND && env.PI_VISION_BACKEND !== 'legacy') return ['native'];
   return resolveVisionEligibility({
     openAICompatibleConfigured: isOpenAICompatibleVisionConfigured(env),
     geminiConfigured: isGeminiConfigured(env),

@@ -100,7 +100,7 @@ Provider selection is also operator-owned. The model does not receive provider f
 | Surface | Keyless behavior | What credentials or setup add |
 | --- | --- | --- |
 | Web search | DuckDuckGo works with no configuration | Tavily, Exa, Brave, Diffbot, Firecrawl, Jina and other vendor backends; SearXNG/Ollama can use operator endpoints |
-| Web fetch | native page reader; local PDF text; direct-image metadata; media/RSS specialization; Scrapling when locally installed | optional image/video vision through a configured OpenAI-compatible or Gemini route; Firecrawl/Jina external processing when explicitly enabled |
+| Web fetch | native page reader; local PDF text; direct-image metadata; media/RSS specialization; Scrapling when locally installed | optional image/video vision through local VisionPsy2 or an explicitly configured external route; Firecrawl/Jina external processing when explicitly enabled |
 | Research | Semantic Scholar, OpenAlex, PubMed, Stack Overflow, DataCite, ROR, GDELT, Wikipedia, Wikidata, arXiv, Crossref, Hacker News | optional source keys raise quotas |
 | GitHub | public REST reads | `GITHUB_TOKEN` / `GH_TOKEN` for private content and better limits |
 | RSS / Atom | full feed reads | none |
@@ -109,7 +109,7 @@ Provider selection is also operator-owned. The model does not receive provider f
 | SPARQL graph | no API key is required, but an operator `GRAPH_SPARQL_ENDPOINT` is required | optional `GRAPH_SPARQL_TOKEN` bearer auth |
 | Browser | isolated local browser path when its dependency is available | run `/chrome-install`, load the prepared unpacked companion when Chrome prompts, then run `/chrome-authorize`; first authorization performs a user-armed TOFU pair and grants the lease. `PI_SEARCH_CHROME_EXTENSION_ID` remains an optional strict origin pin and `PI_SEARCH_CHROME_PAIRING_SECRET` an optional stable steady-state pairing value |
 | Desktop | no API key | `PI_SEARCH_DESKTOP_AUTOMATION=1` plus the installed Cua Driver |
-| Vision | a loopback OpenAI-compatible endpoint can be keyless; vision features still require their exact fetch opt-in | cloud OpenAI-compatible/Gemini routes require explicit destination config and credentials/project auth |
+| Vision | in-process VisionPsy2-490M or a keyless loopback endpoint; vision features still require exact fetch opt-in | cloud OpenAI-compatible/Gemini routes require explicit destination config and credentials/project auth |
 
 ### Keyed or login-backed surfaces
 
@@ -145,10 +145,12 @@ Multimodal work stays behind `fetch` and internal acquisition rather than growin
 | --- | --- | --- |
 | PDF | `.pdf` URLs and `application/pdf` responses are extracted locally with `unpdf`; normal fetch is bounded to 20 MiB, 100 pages, and 50,000 characters with page citations and sparse-page warnings | none on the normal fetch path today; `PI_VISION_PDF_CLOUD_RENDER=1` is reserved but fails closed until a page-image renderer exists |
 | Image | PNG/JPEG/GIF/WebP bytes are magic-sniffed and returned as bounded metadata | exact `PI_VISION_FETCH_DESCRIBE=1` plus OpenAI-compatible or Gemini produces a separate description in result details |
-| YouTube | metadata/transcript evidence uses the media path; the transcript has its separate unofficial keyless adapter | exact `PI_VISION_FETCH_VIDEO_FRAMES=1` plus OpenAI-compatible or Gemini can add anonymous keyframe evidence; configured vision can also synthesize admitted evidence |
+| YouTube | metadata/transcript evidence uses the media path; the transcript has its separate unofficial keyless adapter | exact `PI_VISION_FETCH_VIDEO_FRAMES=1` plus a configured local VisionPsy2/OpenAI-compatible/Gemini tier can add anonymous keyframe evidence; configured vision can also synthesize admitted evidence |
 | Local video file | operator/native fetch accepts bounded local video files and extracts metadata/keyframes locally | exact `PI_VISION_FETCH_VIDEO_FRAMES=1` enables configured keyframe vision; exact `PI_VISION_VIDEO_GEMINI=1` additionally permits the bounded full-file Gemini fallback, with Gemini Web available only behind its second explicit opt-in |
 
 ### Vision destinations
+
+**Local vision:** set `PI_VISION_BACKEND=local` and provision `PI_VISION_LOCAL_ROOT` (default `~/.pi/atlas-local-vision`). The VisionPsy2-490M GGUF Q4_K_M and Q8 projector run through a native llama.cpp/mtmd Node-API addon in a lazy worker thread, not an HTTP server or subprocess. Admitted images are resized to a maximum 896-pixel long side before inference; the worker releases model state after idle. A missing model or inference failure retains metadata/evidence only, with no cloud fallback or background download. Image and video frame feature gates remain independent. Local mode disables remote video synthesis and full-file Gemini fallback; remove the selector or set `PI_VISION_BACKEND=legacy` to retain the old route order. For an explicitly selected endpoint use `PI_VISION_BACKEND=openai-compatible`.
 
 **OpenAI-compatible** vision accepts an operator-selected HTTP(S) base URL plus exact model IDs. Loopback servers such as Ollama, LM Studio, or vLLM can run keyless with `PI_VISION_OPENAI_COMPAT_BASE_URL` + `PI_VISION_OPENAI_COMPAT_MODEL`; `PI_VISION_OPENAI_COMPAT_API_KEY` is optional for endpoints that need it. A loopback endpoint keeps the vision call local; a remote base URL sends the admitted asset to that operator-selected service.
 
@@ -227,3 +229,7 @@ For changes to contracts, credentials, provider routing, browser/desktop mutatio
 - `docs/roadmap-ledger.md` and `docs/plans/`: staged redesign/release state. Treat planning prose as weaker truth than reachable code.
 - `docs/adr/`: focused architecture/security decisions.
 - `docs/tier2-proof.md`: privileged broker/release proof plan.
+
+### Local semantic embeddings (web ranking and fetch answer coverage)
+
+The default uses a lazy in-process CPU ONNX session (EmbeddingGemma 2 q8, 768 dimensions), not a server. The local artifact is expected at `~/.pi/local-embeddings/embeddinggemma-2-q8`; provision it before use. No model downloads are performed during retrieval. An unavailable model degrades to BM25. Set `PI_SEARCH_EMBEDDING_LOCAL_PATH` (or `embedding.localPath`) to an equivalent local q8 artifact. Existing HTTP settings are retained: opt in with `PI_SEARCH_EMBEDDING_BACKEND=sidecar` (or `embedding.backend`) and configure `EMBEDDING_SIDECAR_BASE_URL` as previously. Set `PI_SEARCH_EMBEDDING_ENABLED=0` to disable dense ranking. The ONNX session is reused within the Pi process.

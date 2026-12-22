@@ -39,8 +39,7 @@ import { codexConfigured, searchCodex } from './providers/codex-search.js';
 import { BM25Index } from '../search/bm25.js';
 import { chunkText as chunkTextSmart } from '../search/chunker.js';
 import { VectorIndex } from '../search/vector-index.js';
-import { EmbeddingClient } from '../sidecar/embedding-client.js';
-import { acquireEmbeddingSidecar, type AcquiredSidecar } from '../sidecar/shared-sidecar.js';
+import { acquireSearchEmbeddings, type SearchEmbeddingProvider } from '../sidecar/embedding-provider.js';
 import { ScraplingBridge } from './access/scrapling-bridge.js';
 import { extractLinksFromHtml } from './access/link-extraction.js';
 import { diffbotConfigured, searchDiffbot } from '../diffbot/diffbot-search.js';
@@ -972,7 +971,7 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
 
   // Embedding pipeline (optional, degrades gracefully)
   let vectorIndex: VectorIndex | null = null;
-  let embeddingClient: EmbeddingClient | null = null;
+  let embeddingClient: SearchEmbeddingProvider | null = null;
   const embeddingEnv = options.env ?? process.env;
   const embeddingEnabled = (() => {
     const v = embeddingEnv.PI_SEARCH_EMBEDDING_ENABLED;
@@ -983,14 +982,11 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
   // the Python + SentenceTransformers process is reused across calls.
   // External EMBEDDING_SIDECAR_BASE_URL bypasses the local lifecycle.
   // Shutdown hooks in shared-sidecar.ts stop the child on process exit.
-  let acquired: AcquiredSidecar | undefined;
+  let acquired: SearchEmbeddingProvider | undefined;
   if (embeddingEnabled) {
     try {
-      acquired = await acquireEmbeddingSidecar(embeddingEnv);
-      embeddingClient = new EmbeddingClient({ baseUrl: acquired.baseUrl, ...(acquired.apiToken !== undefined ? { apiToken: acquired.apiToken } : {}), ...(acquired.apiTokenProvider !== undefined ? { apiTokenProvider: acquired.apiTokenProvider } : {}) });
-      // External sidecars are caller-managed — verify reachability; the
-      // local singleton is already health-poll verified by ensureRunning.
-      if (acquired.external) await embeddingClient.health();
+      acquired = await acquireSearchEmbeddings(embeddingEnv, options.signal);
+      embeddingClient = acquired;
       vectorIndex = new VectorIndex();
 
       // Embed all chunks
@@ -1000,6 +996,11 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
         vectorIndex.add(indexedChunks[i]!.id, vectors[i]!);
       }
     } catch (err) {
+      // Cancellation is a distinct state: never degrade an aborted call into a BM25 success.
+      if (options.signal?.aborted) {
+        acquired?.release();
+        throw err;
+      }
       // Graceful degradation: embedding unavailable, use BM25 only
       console.warn(`Embedding unavailable, falling back to BM25 only: ${err instanceof Error ? err.message : String(err)}`);
       vectorIndex = null;
@@ -1032,6 +1033,12 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
         .filter((x): x is NonNullable<typeof x> => x != null)
         .slice(0, topK);
     } catch (err) {
+      // Cancellation stays cancellable; only capability failures degrade to BM25.
+      if (options.signal?.aborted) {
+        acquired?.release();
+        throw err;
+      }
+      rankingMethod = 'bm25';
       console.warn(`Query embedding failed, using BM25 only: ${err instanceof Error ? err.message : String(err)}`);
       const ranked = bm25Index.search(query, topK);
       resultChunks = ranked

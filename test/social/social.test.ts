@@ -220,6 +220,16 @@ test('cursor-capable backends are preferred for initial listing requests', async
   assert.deepEqual(harness.executes, ['rdt-cli']);
 });
 
+test('degraded rendered-DOM and archive backends always trail live backends in fanout order', async () => {
+  const harness = stubWorker('reddit', [
+    { backend: 'arctic-shift', authTier: 'anonymous', pagination: 'none' },
+    { backend: 'OpenCLI', authTier: 'anonymous', pagination: 'none', failWith: new SocialError('upstream_error', 'OpenCLI flaked') },
+    { backend: 'opencli-reddit-dom', authTier: 'anonymous', pagination: 'none', failWith: new SocialError('upstream_error', 'dom flaked') },
+  ]);
+  await executeSocial({ platform: 'reddit', action: 'search', query: 'x' }, optionsFor(harness, 'reddit'));
+  assert.deepEqual(harness.executes, ['OpenCLI', 'opencli-reddit-dom', 'arctic-shift']);
+});
+
 test('non-retryable failures stop immediately', async () => {
   const harness = stubWorker('reddit', [
     {

@@ -647,11 +647,11 @@ test('browser flat schema exposes observe/action fields directly', async () => {
   const props = tool!.parameters.properties ?? {};
   assert.equal(props.request, undefined, 'browser must not expose a request envelope');
   assert.deepEqual(props.what?.enum, ['status','tabs','get_url','get_title','text','html','snapshot','screenshot']);
-  for (const key of ['op', 'what', 'compact', 'selector', 'action', 'semanticAction', 'job', 'batch']) {
+  for (const key of ['op', 'what', 'compact', 'selector', 'action', 'semanticAction', 'job', 'batch', 'width', 'height', 'scale', 'colorScheme', 'reducedMotion']) {
     assert.ok(props[key], `browser schema must expose ${key}`);
   }
   const actions = props.action?.enum ?? [];
-  for (const action of ['semanticAction', 'job', 'batch']) assert.ok(actions.includes(action), `browser action enum must include ${action}`);
+  for (const action of ['semanticAction', 'job', 'batch', 'set_viewport', 'set_media']) assert.ok(actions.includes(action), `browser action enum must include ${action}`);
 });
 
 test('browser schema batch maxCommands capped at 20, not 100', async () => {

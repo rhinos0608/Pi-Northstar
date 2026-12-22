@@ -524,7 +524,7 @@ export async function runCommand(
     }
 
     options.signal?.throwIfAborted();
-    const child = spawnAgentBrowser(executablePath, args, {
+    const child = spawnAgentBrowser(executablePath, args.includes('--json') ? args : [...args, '--json'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: sandboxEnv,
       shell: false,
@@ -544,7 +544,7 @@ export async function runCommand(
       settle({ success: false, error: sanitizeErrorMessage(`Process error: ${err.message}`) });
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (settled) {
         if (killTimer) { clearTimeout(killTimer); killTimer = undefined; }
         return;
@@ -552,6 +552,12 @@ export async function runCommand(
 
       if (tracker.capped) {
         settle({ success: false, error: 'Output limit exceeded' });
+        return;
+      }
+
+      if (options.signal?.aborted || signal) {
+        const error = options.signal?.aborted ? 'Command aborted' : `Command terminated by signal ${signal}`;
+        settle({ success: false, error });
         return;
       }
 
@@ -660,7 +666,7 @@ export async function runBatchStdin(
       settle([{ success: false, error: sanitizeErrorMessage(`Process error: ${err.message}`) }]);
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (settled) {
         if (killTimer) { clearTimeout(killTimer); killTimer = undefined; }
         return;
@@ -668,6 +674,12 @@ export async function runBatchStdin(
 
       if (tracker.capped) {
         settle([{ success: false, error: 'Output limit exceeded' }]);
+        return;
+      }
+
+      if (options.signal?.aborted || signal) {
+        const error = options.signal?.aborted ? 'Command aborted' : `Command terminated by signal ${signal}`;
+        settle([{ success: false, error }]);
         return;
       }
 
@@ -773,15 +785,15 @@ export async function runScreenshot(
       settle({ error: sanitizeErrorMessage(`Screenshot process error: ${err.message}`) });
     });
 
-    child.on('close', async (code) => {
+    child.on('close', async (code, signal) => {
       if (settled) {
         if (killTimer) { clearTimeout(killTimer); killTimer = undefined; }
         await cleanupScreenshot();
         return;
       }
       try {
-        if (code !== 0) {
-          settle({ error: sanitizeErrorMessage(tracker.stderr.trim() || `Screenshot exited ${code}`) });
+        if (options.signal?.aborted || signal || code !== 0) {
+          settle({ error: sanitizeErrorMessage(options.signal?.aborted ? 'aborted' : signal ? `Screenshot terminated by signal ${signal}` : tracker.stderr.trim() || `Screenshot exited ${code}`) });
           return;
         }
         const buf = await readFile(screenshotPath);

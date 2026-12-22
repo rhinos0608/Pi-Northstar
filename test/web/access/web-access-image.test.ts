@@ -170,3 +170,16 @@ test('web-access-image: sniff mismatch and empty bytes never describe', async ()
   assert.equal(await describeFetchedImage(new Uint8Array(0), 'image/png', env, seams), undefined);
   assert.equal(calls, 0);
 });
+
+test('web-access-image: local vision uses admitted image, fails closed without HTTP fallback', async () => {
+  const { describeFetchedImage } = await import('../../../src/web/access/web-access-image.js');
+  const bytes = pngBytes(100,80);
+  const env = {PI_VISION_BACKEND:'local', PI_VISION_FETCH_DESCRIBE:'1', PI_VISION_OPENAI_COMPAT_BASE_URL:'https://example.com/v1',PI_VISION_OPENAI_COMPAT_MODEL:'m',PI_VISION_GEMINI_ENABLED:'1',GEMINI_API_KEY:'test'};
+  let local=0,external=0;
+  const seams={describeWithLocal:async(input:{bytes:Uint8Array;mime:string})=>{local++;assert.equal(input.bytes,bytes);return 'red square';},describeWithOpenAI:async()=>{external++;return 'incorrect';},describeWithGemini:async()=>{external++;return 'incorrect';}};
+  assert.deepEqual(await describeFetchedImage(bytes,'image/png',env,seams),{tier:'local-visionpsy2',text:'red square'});
+  assert.equal(await describeFetchedImage(bytes,'image/png',env,{...seams,describeWithLocal:async()=>{throw Error('unavailable');}}),undefined);
+  assert.equal(await describeFetchedImage(bytes,'image/jpeg',env,seams),undefined);
+  assert.equal(await describeFetchedImage(bytes,'image/png',{...env,PI_VISION_FETCH_DESCRIBE:'0'},seams),undefined);
+  assert.equal(local,1); assert.equal(external,0);
+});
