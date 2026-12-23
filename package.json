@@ -60,6 +60,11 @@
     "typebox": "^1.4.7",
     "typescript": "^7.0.2"
   },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.10",
+    "semver": "7.8.6"
+  },
   "pi": {
     "extensions": [
       "./src/index.ts"
