@@ -110,14 +110,32 @@ test('fetch routes media urls through the media subsystem (keyless oEmbed)', asy
   }
 });
 
-test('fetch github urls fall back to the page reader when the github tool cannot serve them', async () => {
-  // No token and a non-mapping shape (issues URL): must not throw, page reader serves via seam.
-  const out = await callNativeTool(
-    'fetch',
-    { url: 'https://github.com/o/r/issues/1' },
-    seamOptions(),
-  );
-  assert.match(JSON.stringify(out), /Cacheable article body words/);
+test('fetch github urls fall back to the page reader for a public-missing issue', async () => {
+  // Issue URLs specialize through GitHub's API. A keyless 404 permits the
+  // page-reader fallback; rate limits, auth and other terminal errors do not.
+  const savedFetch = globalThis.fetch;
+  const apiCalls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    apiCalls.push(url);
+    if (url !== 'https://api.github.com/repos/o/r/issues/1') {
+      throw new Error(`unexpected fetch ${url}`);
+    }
+    return new Response(JSON.stringify({ message: 'Not Found' }), {
+      status: 404, headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  try {
+    const out = await callNativeTool(
+      'fetch',
+      { url: 'https://github.com/o/r/issues/1' },
+      seamOptions(),
+    );
+    assert.deepEqual(apiCalls, ['https://api.github.com/repos/o/r/issues/1']);
+    assert.match(JSON.stringify(out), /Cacheable article body words/);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
 });
 
 test('parseGithubFetchUrl maps repo/blob shapes and declines the rest', async () => {
