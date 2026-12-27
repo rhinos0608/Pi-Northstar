@@ -104,6 +104,59 @@ test('thin stripHtml + flight payload rescues with rsc-flight extraction', async
   }
 });
 
+test('explicit login form is not a readable page; article discussing login remains readable', async () => {
+  const wall = '<html><head><title>Sign in</title></head><body><form><input type="password"><button>Sign in</button></form></body></html>';
+  const restore = stubPublicFetch(wall);
+  try {
+    await assert.rejects(fetchReadablePage('https://example.com/article', undefined, undefined, publicLookup), /authentication required/i);
+  } finally { restore(); }
+  const article = await fetchReadablePage('https://example.com/docs', undefined, undefined, undefined, {
+    fetchPageText: async () => '<html><head><title>Sign in</title></head><body><article><p>How to sign in safely.</p></article></body></html>',
+  });
+  assert.match(article.content, /How to sign in safely/);
+});
+
+test('login title and password input outside a form are not login-wall evidence', async () => {
+  const page = await fetchReadablePage('https://example.com/docs', undefined, undefined, undefined, {
+    fetchPageText: async () => '<title>Sign in</title><form><input type=text></form><article><input type=password>Form examples</article>',
+  });
+  assert.match(page.content, /Form examples/);
+});
+
+test('password form without a login title is readable', async () => {
+  const page = await fetchReadablePage('https://example.com/docs', undefined, undefined, undefined, {
+    fetchPageText: async () => '<title>Form examples</title><form><input type=password></form><article>Password field example</article>',
+  });
+  assert.match(page.content, /Password field example/);
+});
+
+test('bridge sign-in wall remains terminal when plain HTTP could return different content', async () => {
+  let plainCalls = 0;
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { plainCalls++; return new Response('<h1>Other page</h1>'); }) as typeof fetch;
+  try {
+    await assert.rejects(fetchReadablePage('https://example.com/article', undefined, {
+      fetch: async () => ({ url: 'https://example.com/article', title: '', content: '<title>Sign in</title><form><input type=password></form>' }),
+    } as never, publicLookup, { env: {} }), /authentication required/i);
+    assert.equal(plainCalls, 0);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('sign-in wall does not authorize paid or external page recovery', async () => {
+  const oldFetch = globalThis.fetch;
+  const targets: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    targets.push(String(input));
+    return new Response('<html><title>Log in</title><form><input type=password></form></html>');
+  }) as typeof fetch;
+  try {
+    await assert.rejects(fetchReadablePage('https://example.com/article', undefined, undefined, publicLookup, {
+      env: { DIFFBOT_TOKEN: 'test-only', PI_SEARCH_EXTERNAL_FETCH: '1', PI_SEARCH_FETCH_BACKENDS: 'jina' },
+    }), /authentication required/i);
+    assert.equal(targets.length, 1, 'no Diffbot or external dispatch after wall detection');
+  } finally { globalThis.fetch = oldFetch; }
+});
+
 test('non-flight thin page keeps html-strip extraction', async () => {
   const restore = stubPublicFetch(
     '<html><head><title>Thin</title></head><body><p>Hi</p></body></html>',

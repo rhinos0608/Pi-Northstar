@@ -105,7 +105,7 @@ export interface FetchPageRuntime {
  */
 export function isDiffbotFallbackEligible(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return false;
-  if ((error as { name?: unknown })?.name === 'DiffbotError') return false;
+  if ((error as { name?: unknown })?.name === 'DiffbotError' || error instanceof ContentLoginWallError) return false;
   const name = (error as { name?: unknown })?.name;
   if (name === 'AbortError') return signal?.aborted ? false : true;
   const message = error instanceof Error ? error.message : String(error);
@@ -166,7 +166,36 @@ export async function tryExternalFetch(
  * declared-links appendix. Runs once per page; the fetchPageText seam
  * and Diffbot/external results bypass it.
  */
+class ContentLoginWallError extends Error {
+  constructor() {
+    super('authentication required: page returned a sign-in form');
+    this.name = 'ContentLoginWallError';
+  }
+}
+
+interface LoginScreenPage {
+  title: string;
+  html: string;
+}
+
+function hasPasswordForm(html: string): boolean {
+  for (const form of html.matchAll(/<form\b[^>]*>([\s\S]*?)(?:<\/form\s*>|$)/gi)) {
+    if (/<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(form[1] ?? '')) return true;
+  }
+  return false;
+}
+
+/** Require both a sign-in page title and a password input inside a form. */
+function rejectExplicitLoginWall(page: LoginScreenPage): void {
+  const evidence = {
+    loginTitle: /^(?:sign in|log in|login)$/i.test(page.title.trim()),
+    passwordForm: hasPasswordForm(page.html),
+  };
+  if (evidence.loginTitle && evidence.passwordForm) throw new ContentLoginWallError();
+}
+
 export function finalizeNativePage(input: { url: string; title: string; html: string; links?: string[] | undefined }): ReadablePage {
+  rejectExplicitLoginWall(input);
   const stripped = stripHtml(input.html);
   let content = stripped;
   let title = input.title;
@@ -197,6 +226,47 @@ export function finalizeNativePage(input: { url: string; title: string; html: st
   };
 }
 
+async function fetchAuthenticatedPage(
+  url: string,
+  auth: NonNullable<FetchPageRuntime['authFetch']>,
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+  lookup?: DnsLookup,
+): Promise<ReadablePage> {
+  const { profile, cachePolicy } = auth;
+  const page = await fetchAuthenticatedReadablePage(url, profile, {
+    env,
+    ...(signal !== undefined ? { signal } : {}),
+    ...(lookup !== undefined ? { lookup } : {}),
+  });
+  return {
+    url: page.url,
+    title: page.title,
+    content: page.content,
+    authenticated: { profile: profile.name, cachePolicy },
+    ...(page.declaredLinks !== undefined ? { declaredLinks: page.declaredLinks } : {}),
+    ...(page.extraction !== undefined ? { extraction: page.extraction } : {}),
+  };
+}
+
+async function fetchTestPage(url: string, fetchPageText: NonNullable<FetchPageRuntime['fetchPageText']>, signal?: AbortSignal): Promise<ReadablePage> {
+  const html = await fetchPageText(url, signal);
+  const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
+  rejectExplicitLoginWall({ html, title });
+  return { url, title, content: stripHtml(html), rawHtml: html };
+}
+
+async function admittedBridgeUrl(resultUrl: unknown, url: string, signal?: AbortSignal, lookup?: DnsLookup): Promise<string> {
+  let finalUrl: string;
+  try {
+    finalUrl = typeof resultUrl === 'string' && resultUrl.trim() ? validateHttpUrl(resultUrl) : url;
+  } catch {
+    throw new Error('Scrapling bridge returned blocked URL');
+  }
+  await resolvePublicHostname(new URL(finalUrl).hostname, signal, lookup);
+  return finalUrl;
+}
+
 export async function fetchReadablePage(
   rawUrl: string,
   signal?: AbortSignal,
@@ -208,29 +278,13 @@ export async function fetchReadablePage(
   // Auth seam first: an authenticated fetch skips the fetchPageText test
   // seam, the bridge, Diffbot, and external fetch entirely.
   if (runtime?.authFetch) {
-    const { profile, cachePolicy } = runtime.authFetch;
-    const page = await fetchAuthenticatedReadablePage(trimmed, profile, {
-      env: runtime.env ?? process.env,
-      ...(signal !== undefined ? { signal } : {}),
-      ...(lookup !== undefined ? { lookup } : {}),
-    });
-    return {
-      url: page.url,
-      title: page.title,
-      content: page.content,
-      authenticated: { profile: profile.name, cachePolicy },
-      ...(page.declaredLinks !== undefined ? { declaredLinks: page.declaredLinks } : {}),
-      ...(page.extraction !== undefined ? { extraction: page.extraction } : {}),
-    };
+    return fetchAuthenticatedPage(trimmed, runtime.authFetch, runtime.env ?? process.env, signal, lookup);
   }
   // Test seam: serve HTML without SSRF validation or network. Production
   // never sets fetchPageText, so every real fetch still validates below.
   // The seam also skips Diffbot fallback so tests stay deterministic.
   if (runtime?.fetchPageText) {
-    const html = await runtime.fetchPageText(trimmed, signal);
-
-    const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
-    return { url: trimmed, title, content: stripHtml(html), rawHtml: html };
+    return fetchTestPage(trimmed, runtime.fetchPageText, signal);
   }
   const url = validateHttpUrl(rawUrl);
   // DNS preflight: reject hostnames resolving to private/reserved IPs (matches browser path)
@@ -258,16 +312,12 @@ export async function fetchReadablePage(
       // A missing bridge URL falls back to the already-validated request URL.
       // Rejections use a fixed boundary message: the validator echoes the URL
       // (including embedded credentials) in its error text.
-      let bridgeFinalUrl: string;
-      try {
-        bridgeFinalUrl = typeof result.url === 'string' && result.url.trim() ? validateHttpUrl(result.url) : url;
-      } catch {
-        throw new Error('Scrapling bridge returned blocked URL');
-      }
-      await resolvePublicHostname(new URL(bridgeFinalUrl).hostname, signal, lookup);
+      const bridgeFinalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
+      const bridgeTitle = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
+      rejectExplicitLoginWall({ html: result.content, title: bridgeTitle });
       if (stripHtml(result.content).trim()) {
         const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-        return finalizeNativePage({ url: bridgeFinalUrl, title: result.title || '', html: result.content, ...(links ? { links } : {}) });
+        return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
       }
       if (!hasToken) {
         // No Diffbot token: Analyze skipped, but gated external fetch
@@ -276,9 +326,10 @@ export async function fetchReadablePage(
         const external = await tryExternalFetch(url, noTokenEnv, signal, lookup, undefined);
         if (external) return external;
         const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-        return finalizeNativePage({ url: bridgeFinalUrl, title: result.title || '', html: result.content, ...(links ? { links } : {}) });
+        return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
       }
     } catch (error) {
+      if (error instanceof ContentLoginWallError) throw error;
       if (!hasToken) {
         // Legacy no-token path: bridge errors are ignored before plain fetch;
         // a plain-fetch failure below surfaces its own error, never this one.
@@ -298,6 +349,7 @@ export async function fetchReadablePage(
     const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
     plainHtml = html;
     plainTitle = title;
+    rejectExplicitLoginWall({ html, title });
     if (stripHtml(html).trim()) return finalizeNativePage({ url, title, html });
     // Empty/unusable content: eligible for Analyze fallback (no primary error).
   } catch (error) {

@@ -116,6 +116,24 @@ test("media tool infers youtube from a canonical watch URL", async () => {
   );
 });
 
+test('oEmbed without a video title cannot manufacture details from the requested URL', async () => {
+  await withFetch(async (input) => {
+    assert.match(String(input), /^https:\/\/www\.youtube\.com\/oembed/);
+    return jsonResponse('{}');
+  }, async () => {
+    await assert.rejects(() => executeMedia('media',
+      { platform: 'youtube', action: 'details', id: 'missing-title' },
+      { env: {}, lookup: offlineLookup }), (error: unknown) => {
+      assert.ok(error instanceof SocialError);
+      assert.equal(error.code, 'backend_unavailable');
+      assert.deepEqual(backendAttemptsForError(error), [
+        { backend: 'youtube-oembed', stage: 'normalize', outcome: 'retryable_failure', code: 'malformed_upstream', reason: 'missing_oembed_title' },
+      ]);
+      return true;
+    });
+  });
+});
+
 test('media fallback records typed attempts without leaking API credentials or endpoints', async () => {
   const seen: string[] = [];
   await withFetch(async (input) => {
@@ -329,6 +347,68 @@ test("bilibili and rss report unsupported pagination (cursor rejected)", async (
 });
 
 // ── Normalization specifics ──
+
+const malformedYoutubeItems = [
+  { name: 'missing items', body: '{}' },
+  { name: 'non-array items', body: '{"items":{"unexpected":"shape"}}' },
+] as const;
+
+async function assertMalformedYoutubeItems(action: 'search' | 'hot' | 'details', body: string): Promise<void> {
+  const seen: string[] = [];
+  await withFetch(async (input) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/')) return jsonResponse(body);
+    if (url.startsWith('https://www.youtube.com/oembed')) return jsonResponse('{"title":"Fallback","author_name":"a"}');
+    throw new Error('unexpected endpoint');
+  }, async () => {
+    const args = action === 'details'
+      ? { platform: 'youtube', action, id: 'safe-video' }
+      : { platform: 'youtube', action, ...(action === 'search' ? { query: 'nothing' } : {}) };
+    const options = { env: { YOUTUBE_API_KEY: 'private-key-canary' }, lookup: offlineLookup };
+    if (action === 'details') {
+      const result = await callNativeTool('media', args, options);
+      const details = result.details as { backend: string; backendAttempts: unknown };
+      assert.equal(details.backend, 'youtube-oembed');
+      assert.deepEqual(details.backendAttempts, [
+        { backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'malformed_upstream', reason: 'invalid_youtube_items' },
+        { backend: 'youtube-oembed', stage: 'normalize', outcome: 'success' },
+      ]);
+      assert.doesNotMatch(JSON.stringify(details.backendAttempts), /private-key-canary|googleapis\.com|safe-video/);
+    } else {
+      await assert.rejects(() => executeMedia('media', args, options), (error: unknown) => {
+        assert.ok(error instanceof SocialError);
+        assert.equal(error.code, 'backend_unavailable');
+        assert.deepEqual(backendAttemptsForError(error), [
+          { backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'malformed_upstream', reason: 'invalid_youtube_items' },
+        ]);
+        assert.doesNotMatch(JSON.stringify(backendAttemptsForError(error)), /private-key-canary|googleapis\.com|nothing/);
+        return true;
+      });
+    }
+  });
+  assert.equal(seen.length, action === 'details' ? 2 : 1);
+}
+
+for (const action of ['search', 'hot', 'details'] as const) {
+  for (const { name, body } of malformedYoutubeItems) {
+    test(`youtube ${action}: ${name} fails with the correct attempt history`, () => assertMalformedYoutubeItems(action, body));
+  }
+}
+
+test('youtube hot empty items are valid-empty without fallback', async () => {
+  let calls = 0;
+  await withFetch(async () => {
+    calls++;
+    return jsonResponse('{"items":[]}');
+  }, async () => {
+    const result = await callNativeTool('media', { platform: 'youtube', action: 'hot' }, { env: { YOUTUBE_API_KEY: 'k' }, lookup: offlineLookup });
+    const details = result.details as { pagination: { returned: number }; backendAttempts: unknown };
+    assert.equal(details.pagination.returned, 0);
+    assert.deepEqual(details.backendAttempts, [{ backend: 'youtube-data-api', stage: 'normalize', outcome: 'success' }]);
+  });
+  assert.equal(calls, 1);
+});
 
 test("youtube search empty items are valid-empty and stop without extra attempts", async () => {
   let calls = 0;

@@ -1,4 +1,6 @@
 import { openCliExtraSpec } from '../../src/social/social-core.js';
+import { executeSocial } from '../../src/social/social.js';
+import { backendAttemptsForError } from '../../src/core/backend-attempt-history.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -538,6 +540,29 @@ test('array containing non-object rows fails closed', async () => {
   );
 });
 
+test('OpenCLI explicit logged-out search is terminal, not a valid empty result', async () => {
+  const args = { platform: 'facebook', action: 'search', query: 'software engineer' };
+  for (const rows of [
+    [{ logged_in: false }],
+    [{ title: 'visible result', url: 'https://www.facebook.com/post/1' }, { logged_in: false }],
+  ]) {
+    const worker = createOpenCliSocialWorker(okJson(rows));
+    await assert.rejects(() => executeSocial(args, { workers: { facebook: worker }, env: {} }), (error: unknown) => {
+      assert.ok(error instanceof SocialError);
+      assert.equal(error.code, 'authentication_required');
+      assert.deepEqual(backendAttemptsForError(error), [
+        { backend: 'opencli', stage: 'normalize', outcome: 'terminal_failure', code: 'authentication_required', reason: 'session_not_authenticated' },
+      ]);
+      return true;
+    });
+  }
+  const empty = await executeSocial(args, { workers: { facebook: createOpenCliSocialWorker(okJson([])) }, env: {} });
+  assert.equal((empty.details as { pagination: { returned: number } }).pagination.returned, 0);
+  assert.deepEqual((empty.details as { backendAttempts: unknown }).backendAttempts, [
+    { backend: 'opencli', stage: 'normalize', outcome: 'success' },
+  ]);
+});
+
 test('get_profile with zero rows is not_found', async () => {
   const request = makeRequest({ action: 'get_profile', query: undefined, user: 'ghost' });
   const worker = createOpenCliSocialWorker(okJson([]));
@@ -726,6 +751,21 @@ test('Facebook group/post selectors map to closed read adapters', () => {
   assert.deepEqual(buildOpenCliArgs(makeRequest({action:'get_community_posts',query:undefined,community:'https://www.facebook.com/groups/123/',limit:2})), ['opencli','facebook','atlas-group-posts','123','--limit','2','-f','json']);
   assert.deepEqual(buildOpenCliArgs(makeRequest({action:'get_post',query:undefined,postId:'456',url:'https://www.facebook.com/groups/123/posts/456/'})), ['opencli','facebook','atlas-post','https://www.facebook.com/groups/123/posts/456/','--limit','1','-f','json']);
   assert.throws(()=>buildOpenCliArgs(makeRequest({action:'get_post',query:undefined,postId:'999',url:'https://www.facebook.com/groups/123/posts/456/'})));
+});
+
+test('supplemental OpenCLI whoami logged-out row retains typed authentication failure', async () => {
+  const worker = createOpenCliExtraWorker({ exec: okJson({ ok: true, data: [{ logged_in: false }] }) });
+  await assert.rejects(() => executeSocial(
+    { platform: 'instagram', action: 'get_self_profile' },
+    { workers: { instagram: worker }, env: {} },
+  ), (error: unknown) => {
+    assert.ok(error instanceof SocialError);
+    assert.deepEqual(backendAttemptsForError(error), [
+      { backend: 'opencli-extra', stage: 'normalize', outcome: 'terminal_failure', code: 'authentication_required' },
+    ]);
+    assert.equal(error.code, 'authentication_required');
+    return true;
+  });
 });
 
 test('Facebook account and public read extras use closed commands', () => {

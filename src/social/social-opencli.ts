@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { OPENCLI_EXTRA_SPECS, openCliExtraSpec, SOCIAL_PLATFORMS } from './social-core.js';
 import { spawnCliCommand } from '../process/cli-command.js';
 import { redactCliDiagnostics, requireCliPositional } from './social-cli-safety.js';
+import { tagBackendFailure } from '../core/backend-failure-reason.js';
 import {
   FACEBOOK_RESERVED_PATHS,
   SocialError,
@@ -543,7 +544,6 @@ function normalizeFacebook(rows: PayloadRow[], request: SocialRequest, warnings:
       }
       case 'get_self_profile':
       case 'get_friend_suggestions': {
-        if (request.action === 'get_self_profile' && row.logged_in === false) throw new SocialError('authentication_required','Facebook browser is not logged in',{platform:'facebook'});
         const entity = {
           ...baseFields('facebook', 'social_account', rowKey),
           handle: str(row, ['vanity', 'user_id']),
@@ -745,6 +745,14 @@ interface OpenCliBackendPlan extends SocialBackendPlan {
   readonly requestWarnings: string[];
 }
 
+function requireLoggedInRows(rows: PayloadRow[], platform: OpenCliSite, backend: string): void {
+  if (rows.some((row) => row.logged_in === false)) {
+    throw tagBackendFailure(new SocialError('authentication_required', `${platform}: OpenCLI browser is not logged in`, {
+      platform, backend,
+    }), 'session_not_authenticated');
+  }
+}
+
 export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptions = {}): SocialPlatformWorker {
   const run: OpenCliExec = typeof exec === 'function' ? exec : exec.exec ?? defaultExec;
   const env: Record<string, string | undefined> | undefined =
@@ -859,6 +867,7 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
         throw new SocialError('invalid_request', `platform ${platform} is not handled by the opencli worker`, { platform });
       }
       const rows = parseRows(payload, platform);
+      requireLoggedInRows(rows, platform, plan.backend);
       const warnings: string[] = [];
       const outcome = normalizeRowsFor(platform, rows, request, warnings);
       warnings.push(...(plan as OpenCliBackendPlan).requestWarnings);

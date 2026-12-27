@@ -638,10 +638,10 @@ export async function executeSocial(
         throw retainBackendAttempts(error, attempts);
       }
       if (error instanceof SocialError && !error.retryable) {
-        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'terminal_failure', code: safeAttemptCode(error) });
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'terminal_failure', code: safeAttemptCode(error) }, error);
         throw retainBackendAttempts(error, attempts);
       }
-      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'retryable_failure', code: safeAttemptCode(error) });
+      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'retryable_failure', code: safeAttemptCode(error) }, error);
       continue;
     }
     let page: SocialPageV1;
@@ -662,10 +662,10 @@ export async function executeSocial(
         throw retainBackendAttempts(error, attempts);
       }
       if (error instanceof SocialError && !error.retryable) {
-        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'terminal_failure', code: safeAttemptCode(error) });
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'terminal_failure', code: safeAttemptCode(error) }, error);
         throw retainBackendAttempts(error, attempts);
       }
-      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'retryable_failure', code: safeAttemptCode(error) });
+      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'retryable_failure', code: safeAttemptCode(error) }, error);
       continue;
     }
     // Valid empty results stop selection — never fall through to the next plan.

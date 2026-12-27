@@ -84,7 +84,7 @@ function parseFetchBackends(env: Record<string, string | undefined>): Array<'fir
 export function isExternalFetchEligible(error: unknown, callerSignal?: AbortSignal): boolean {
   if (callerSignal?.aborted) return false;
   const name = (error as { name?: unknown })?.name;
-  if (name === 'DiffbotError') return false;
+  if (name === 'DiffbotError' || name === 'ContentLoginWallError') return false;
   if (name === 'AbortError') return callerSignal?.aborted ? false : true;
   if (name === 'TimeoutError') return true;
   const message = error instanceof Error ? error.message : String(error);
