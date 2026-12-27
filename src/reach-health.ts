@@ -171,6 +171,39 @@ interface CheckEntry {
   lastWorking?: { at: number; status: 'healthy' | 'degraded' };
 }
 
+type ObservationInput = {
+  probe: Probe;
+  env: Env;
+  key: string;
+  fingerprint: string;
+  previous: CheckEntry | undefined;
+  outcome: Outcome;
+};
+
+type ObservationTransition = Pick<ObservationInput, 'probe' | 'previous' | 'outcome'> & { checkedAt: number };
+
+function workingBaseline(previous: CheckEntry | undefined, status: ReachHealthState, checkedAt: number): CheckEntry['lastWorking'] {
+  if (status === 'healthy') return { at: checkedAt, status };
+  // Keep a healthy baseline through degradation or failure; a degraded
+  // baseline is updated only by another working observation.
+  if (status === 'degraded' && previous?.lastWorking?.status !== 'healthy') return { at: checkedAt, status };
+  return previous?.lastWorking;
+}
+
+function deriveObservation({ probe, previous, outcome, checkedAt }: ObservationTransition): Pick<CheckEntry, 'observation' | 'lastWorking'> {
+  const priorWorking = previous?.lastWorking;
+  const lastWorking = workingBaseline(previous, outcome.status, checkedAt);
+  const regression = priorWorking !== undefined && (outcome.status === 'failed' || (outcome.status === 'degraded' && priorWorking.status === 'healthy'));
+  const recovered = outcome.status === 'healthy' && previous?.observation.regression === true;
+  const rateLimited = outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited');
+  const observation: ReachObservation = {
+    channel: probe.channel, action: probe.action, checkedAt, expiresAt: checkedAt + REACH_CHECK_TTL_MS,
+    ...outcome, ...(rateLimited ? { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS } : {}),
+    regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
+  };
+  return { observation, ...(lastWorking ? { lastWorking } : {}) };
+}
+
 /** Session-local, bounded by the fixed fixture set. No filesystem writes,
  * persisted credential fingerprints, provider responses, or auto probes. */
 export class ReachHealthMonitor {
@@ -238,25 +271,10 @@ export class ReachHealthMonitor {
     }
   }
 
-  private recordObservation(probe: Probe, env: Env, key: string, startFingerprint: string, same: CheckEntry | undefined, outcome: Outcome): ReachCheckSnapshot {
-    if (startFingerprint !== this.fingerprint(probe, env)) throw new ReachCheckError('Reach check configuration changed in flight; observation discarded.');
-    const priorWorking = same?.lastWorking;
-    const working = outcome.status === 'healthy' || outcome.status === 'degraded';
-    const checkedAt = this.now();
-    const regression = priorWorking !== undefined && (outcome.status === 'failed' || (outcome.status === 'degraded' && priorWorking.status === 'healthy'));
-    const recovered = outcome.status === 'healthy' && same?.observation.regression === true;
-    // Preserve a previous healthy baseline across degraded/failure checks so
-    // repeated regressions do not silently erase the evidence.
-    const lastWorking = outcome.status === 'healthy' || (working && priorWorking?.status !== 'healthy')
-      ? { at: checkedAt, status: outcome.status as 'healthy' | 'degraded' }
-      : priorWorking;
-    const rateLimited = outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited');
-    const observation: ReachObservation = {
-      channel: probe.channel, action: probe.action, checkedAt, expiresAt: checkedAt + REACH_CHECK_TTL_MS,
-      ...outcome, ...(rateLimited ? { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS } : {}),
-      regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
-    };
-    this.entries.set(key, { fingerprint: startFingerprint, observation, ...(lastWorking ? { lastWorking } : {}) });
+  private recordObservation({ probe, env, key, fingerprint, previous, outcome }: ObservationInput): ReachCheckSnapshot {
+    if (fingerprint !== this.fingerprint(probe, env)) throw new ReachCheckError('Reach check configuration changed in flight; observation discarded.');
+    const next = deriveObservation({ probe, previous, outcome, checkedAt: this.now() });
+    this.entries.set(key, { fingerprint, ...next });
     return this.snapshot(probe, env);
   }
 
@@ -281,8 +299,8 @@ export class ReachHealthMonitor {
     // The helper's resolved promise adds a microtask before recording; recheck
     // precedence so an abort in that gap cannot become a health observation.
     if (signal?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
-    return this.recordObservation(probe, env, key, startFingerprint, same,
-      timeout.aborted ? { status: 'failed', code: 'timeout' } : outcome);
+    return this.recordObservation({ probe, env, key, fingerprint: startFingerprint, previous: same,
+      outcome: timeout.aborted ? { status: 'failed', code: 'timeout' } : outcome });
   }
 }
 
