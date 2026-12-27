@@ -253,23 +253,28 @@ export async function browser(
     return textResult({ ok: false, message: 'Browser automation disabled by PI_SEARCH_BROWSER_AUTOMATION. Set it to 1 or unset to enable.' })
   }
 
-  // User-Chromium path: authorized grants route to the companion bridge.
-  // Loopback debug sessions always stay on the isolated backend: the
-  // user-chrome adapter rejects private targets pre-dispatch by design.
-  const chromeAction = typeof args.action === 'string' ? args.action : ''
-  const chromeUrl = typeof args.url === 'string' ? args.url : ''
-  const loopbackForced = _transitionBusy || _loopbackPolicy !== null || (chromeAction === 'navigate' && chromeUrl !== '' && parseLoopbackDebugTarget(chromeUrl) !== null)
-  if (!loopbackForced) {
-    const chrome = getUserChromeController(env)
-    if (chrome.auth.canExecute()) {
-      if (chromeAction === 'close') {
-        await disposeCurrentAdapter()
-      }
-      return chrome.adapter.execute(args, { ...(options.signal ? { signal: options.signal } : {}) })
-    }
-  }
-
+  const chrome = authorizedUserChrome(args, env)
+  if (chrome) return executeUserChrome(chrome, args, options.signal)
   return agentBrowserRoute(args, options)
+}
+
+/** A confined session or a loopback navigation must never consult user Chrome. */
+function requiresIsolatedBrowser(args: Record<string, unknown>): boolean {
+  if (_transitionBusy || _loopbackPolicy !== null) return true
+  const action = typeof args.action === 'string' ? args.action : ''
+  const url = typeof args.url === 'string' ? args.url : ''
+  return action === 'navigate' && url !== '' && parseLoopbackDebugTarget(url) !== null
+}
+
+function authorizedUserChrome(args: Record<string, unknown>, env: Record<string, string | undefined>): UserChromeController | null {
+  if (requiresIsolatedBrowser(args)) return null
+  const chrome = getUserChromeController(env)
+  return chrome.auth.canExecute() ? chrome : null
+}
+
+async function executeUserChrome(chrome: UserChromeController, args: Record<string, unknown>, signal?: AbortSignal): Promise<BackendCallResult> {
+  if (args.action === 'close') await disposeCurrentAdapter()
+  return chrome.adapter.execute(args, { ...(signal ? { signal } : {}) })
 }
 
 // ── Agent-browser route ──

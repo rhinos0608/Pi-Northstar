@@ -116,6 +116,20 @@ test('explicit login form is not a readable page; article discussing login remai
   assert.match(article.content, /How to sign in safely/);
 });
 
+test('login title and password input outside a form are not login-wall evidence', async () => {
+  const page = await fetchReadablePage('https://example.com/docs', undefined, undefined, undefined, {
+    fetchPageText: async () => '<title>Sign in</title><form><input type=text></form><article><input type=password>Form examples</article>',
+  });
+  assert.match(page.content, /Form examples/);
+});
+
+test('password form without a login title is readable', async () => {
+  const page = await fetchReadablePage('https://example.com/docs', undefined, undefined, undefined, {
+    fetchPageText: async () => '<title>Form examples</title><form><input type=password></form><article>Password field example</article>',
+  });
+  assert.match(page.content, /Password field example/);
+});
+
 test('bridge sign-in wall remains terminal when plain HTTP could return different content', async () => {
   let plainCalls = 0;
   const oldFetch = globalThis.fetch;
