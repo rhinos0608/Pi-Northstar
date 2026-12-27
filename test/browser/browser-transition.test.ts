@@ -43,12 +43,17 @@ test('close invalidates a transition waiting for proxy start', async (t) => {
   assert.equal(closed, 1, 'unpublished proxy must be closed')
 })
 
-test('ordinary calls cannot create a normal adapter while loopback executable resolution is pending', async (t) => {
+test('ordinary calls cannot access user Chrome or create a normal adapter while loopback resolution is pending', async (t) => {
   await closeBrowserSession()
-  t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
+  t.after(async () => { setBrowserRouteSeamsForTest(); resetUserChromeForTest(null); await closeBrowserSession() })
   const resolving = deferred<void>()
   const release = deferred<string>()
   let created = 0
+  let chromeAccesses = 0
+  resetUserChromeForTest({
+    auth: { canExecute: () => { chromeAccesses++; return true } },
+    adapter: { setAutomationEnabled: () => { chromeAccesses++ } },
+  } as unknown as UserChromeController)
   setBrowserRouteSeamsForTest({
     createProxy: () => fakeProxy(async () => 'http://127.0.0.1:12345', async () => {}),
     resolveExecutable: async () => { resolving.resolve(); return release.promise },
@@ -58,6 +63,7 @@ test('ordinary calls cannot create a normal adapter while loopback executable re
   await resolving.promise
   const ordinary = await browser({ action: 'status' }, { env })
   assert.equal(created, 0, 'ordinary call must not construct an unconfined adapter')
+  assert.equal(chromeAccesses, 0, 'neither navigation nor calls during transition may consult user Chrome')
   assert.equal(ordinary.failureCategory, 'domain-blocked')
   release.resolve('/fake/agent-browser')
   await pending
@@ -94,9 +100,10 @@ test('close during confined navigate tears down only its isolated resources', as
   let adapterCloses = 0
   let proxyCloses = 0
   let chromeCalls = 0
+  let chromeAccesses = 0
   const chrome = {
-    auth: { canExecute: () => true },
-    adapter: { setAutomationEnabled: () => {}, execute: async () => { chromeCalls++; return { content: [], details: {} } } },
+    auth: { canExecute: () => { chromeAccesses++; return true } },
+    adapter: { setAutomationEnabled: () => { chromeAccesses++ }, execute: async () => { chromeCalls++; return { content: [], details: {} } } },
   } as unknown as UserChromeController
   resetUserChromeForTest(chrome)
   setBrowserRouteSeamsForTest({
@@ -110,6 +117,7 @@ test('close during confined navigate tears down only its isolated resources', as
   const pending = browser(target, { env })
   await executing.promise
   await browser({ action: 'close' }, { env })
+  assert.equal(chromeAccesses, 0, 'loopback navigation and confined close must not consult user Chrome')
   assert.equal(chromeCalls, 0, 'close during loopback must not dispatch to user Chrome')
   release.resolve()
   const result = await pending
@@ -117,6 +125,7 @@ test('close during confined navigate tears down only its isolated resources', as
   assert.equal(adapterCloses, 1)
   assert.equal(proxyCloses, 1)
   await browser({ action: 'status' }, { env })
+  assert.equal(chromeAccesses, 2, 'ordinary calls may consult the authorized controller after confinement ends')
   assert.equal(chromeCalls, 1, 'user Chrome remains usable after isolated session closes')
 })
 
