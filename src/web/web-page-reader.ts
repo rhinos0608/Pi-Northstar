@@ -105,7 +105,7 @@ export interface FetchPageRuntime {
  */
 export function isDiffbotFallbackEligible(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return false;
-  if ((error as { name?: unknown })?.name === 'DiffbotError') return false;
+  if ((error as { name?: unknown })?.name === 'DiffbotError' || error instanceof ContentLoginWallError) return false;
   const name = (error as { name?: unknown })?.name;
   if (name === 'AbortError') return signal?.aborted ? false : true;
   const message = error instanceof Error ? error.message : String(error);
@@ -166,7 +166,23 @@ export async function tryExternalFetch(
  * declared-links appendix. Runs once per page; the fetchPageText seam
  * and Diffbot/external results bypass it.
  */
+class ContentLoginWallError extends Error {
+  constructor() {
+    super('authentication required: page returned a sign-in form');
+    this.name = 'ContentLoginWallError';
+  }
+}
+
+/** Require both a sign-in page title and a password form, not incidental prose. */
+function rejectExplicitLoginWall(html: string, title: string): void {
+  if (/^(?:sign in|log in|login)$/i.test(title.trim()) &&
+      /<form\b/i.test(html) && /<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(html)) {
+    throw new ContentLoginWallError();
+  }
+}
+
 export function finalizeNativePage(input: { url: string; title: string; html: string; links?: string[] | undefined }): ReadablePage {
+  rejectExplicitLoginWall(input.html, input.title);
   const stripped = stripHtml(input.html);
   let content = stripped;
   let title = input.title;
@@ -230,6 +246,7 @@ export async function fetchReadablePage(
     const html = await runtime.fetchPageText(trimmed, signal);
 
     const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
+    rejectExplicitLoginWall(html, title);
     return { url: trimmed, title, content: stripHtml(html), rawHtml: html };
   }
   const url = validateHttpUrl(rawUrl);
@@ -265,9 +282,11 @@ export async function fetchReadablePage(
         throw new Error('Scrapling bridge returned blocked URL');
       }
       await resolvePublicHostname(new URL(bridgeFinalUrl).hostname, signal, lookup);
+      const bridgeTitle = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
+      rejectExplicitLoginWall(result.content, bridgeTitle);
       if (stripHtml(result.content).trim()) {
         const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-        return finalizeNativePage({ url: bridgeFinalUrl, title: result.title || '', html: result.content, ...(links ? { links } : {}) });
+        return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
       }
       if (!hasToken) {
         // No Diffbot token: Analyze skipped, but gated external fetch
@@ -276,9 +295,10 @@ export async function fetchReadablePage(
         const external = await tryExternalFetch(url, noTokenEnv, signal, lookup, undefined);
         if (external) return external;
         const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-        return finalizeNativePage({ url: bridgeFinalUrl, title: result.title || '', html: result.content, ...(links ? { links } : {}) });
+        return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
       }
     } catch (error) {
+      if (error instanceof ContentLoginWallError) throw error;
       if (!hasToken) {
         // Legacy no-token path: bridge errors are ignored before plain fetch;
         // a plain-fetch failure below surfaces its own error, never this one.
@@ -298,6 +318,7 @@ export async function fetchReadablePage(
     const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
     plainHtml = html;
     plainTitle = title;
+    rejectExplicitLoginWall(html, title);
     if (stripHtml(html).trim()) return finalizeNativePage({ url, title, html });
     // Empty/unusable content: eligible for Analyze fallback (no primary error).
   } catch (error) {

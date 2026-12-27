@@ -106,6 +106,18 @@ test('native-fetch: fetch read populates retrieve cache with responseId', async 
   assert.ok(JSON.stringify(out).includes('NativeFetch body words'));
 });
 
+test('native fetch rejects an explicit sign-in form instead of caching it as page evidence', async () => {
+  const wall = '<html><head><title>Sign in</title></head><body><form action="/session"><input type="password" name="password"><button>Sign in</button></form></body></html>';
+  await assert.rejects(() => callNativeTool('fetch', { url: 'https://example.com/article' }, {
+    ...seamOptions(), fetchPageText: async () => wall,
+  } as unknown as Parameters<typeof callNativeTool>[2]), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /authentication required/);
+    assert.ok(!error.message.includes('name=') && !error.message.includes('session'), 'wall markup must not become evidence');
+    return true;
+  });
+});
+
 test('native-fetch: url-array mixed maps northstar partial + ordered entries, caches prior success', async () => {
   const fetched = await callNativeTool(
     'fetch',

@@ -79,6 +79,23 @@ test('fetch.read: SSRF and blocked hostnames fail terminal and are not retryable
   );
 });
 
+test('fetch.read: explicit sign-in wall fails as auth without publishing the page body', async () => {
+  const wall = '<html><title>Sign in</title><form action="/private"><input type="password" name="secret"></form></html>';
+  await assert.rejects(
+    () => executeFetchRead({ url: 'https://example.com/article' }, ctx({ fetchPageText: async () => wall })),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      const result = (error as { commandResult?: { outcome: string; retryability: string; data: unknown; error?: { code: string; message: string } } }).commandResult;
+      assert.equal(result?.outcome, 'failed');
+      assert.equal(result?.retryability, 'not_retryable');
+      assert.equal(result?.error?.code, 'authentication_required');
+      assert.equal(result?.data, null);
+      assert.ok(!JSON.stringify(result).includes('name="secret"'));
+      return true;
+    },
+  );
+});
+
 test('fetch.read: cancellation via AbortSignal marks outcome cancelled', async () => {
   const controller = new AbortController();
   controller.abort();
