@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { backendAttemptsForError } from '../../src/core/backend-attempt-history.js';
 import {
   SOCIAL_CANONICAL_ACTIONS,
   SocialError,
@@ -167,6 +168,9 @@ test('canonical selectors satisfy validation', async () => {
     optionsFor(harness, 'reddit'),
   );
   assert.equal((result.details as Record<string, unknown>).backend, 'OpenCLI');
+  assert.deepEqual((result.details as Record<string, unknown>).backendAttempts, [
+    { backend: 'OpenCLI', stage: 'normalize', outcome: 'success' },
+  ]);
 });
 
 // ── Instagram safety ──
@@ -209,6 +213,10 @@ test('auth tier order beats declaration order, failures fall through', async () 
   );
   assert.deepEqual(harness.executes, ['reddit-cookie', 'OpenCLI']);
   assert.equal((result.details as Record<string, unknown>).backend, 'OpenCLI');
+  assert.deepEqual((result.details as Record<string, unknown>).backendAttempts, [
+    { backend: 'reddit-cookie', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error' },
+    { backend: 'OpenCLI', stage: 'normalize', outcome: 'success' },
+  ]);
 });
 
 test('cursor-capable backends are preferred for initial listing requests', async () => {
@@ -262,6 +270,9 @@ test('valid empty results stop selection', async () => {
   assert.deepEqual(harness.executes, ['rdt-cli']);
   const details = result.details as { northstar?: { status?: string } };
   assert.equal(details.northstar?.status, 'empty');
+  assert.deepEqual((result.details as Record<string, unknown>).backendAttempts, [
+    { backend: 'rdt-cli', stage: 'normalize', outcome: 'success' },
+  ]);
 });
 
 test('malformed payloads fall through without synthetic entities', async () => {
@@ -280,6 +291,10 @@ test('malformed payloads fall through without synthetic entities', async () => {
   );
   assert.deepEqual(harness.executes, ['rdt-cli', 'OpenCLI']);
   assert.equal((result.details as Record<string, unknown>).backend, 'OpenCLI');
+  assert.deepEqual((result.details as Record<string, unknown>).backendAttempts, [
+    { backend: 'rdt-cli', stage: 'execute', outcome: 'retryable_failure', code: 'malformed_upstream' },
+    { backend: 'OpenCLI', stage: 'normalize', outcome: 'success' },
+  ]);
 });
 
 test('invalid normalized pages fall through, never surfacing raw payloads', async () => {
@@ -347,6 +362,71 @@ test('exhausted backends report backend_unavailable with per-backend causes', as
   );
   assert.match(error.message, /twitter-cli/);
   assert.match(error.message, /opencli-twitter/);
+  assert.doesNotMatch(error.message, /not installed|slow down/);
+  assert.deepEqual(backendAttemptsForError(error), [
+    { backend: 'twitter-cli', stage: 'execute', outcome: 'retryable_failure', code: 'backend_unavailable' },
+    { backend: 'opencli-twitter', stage: 'execute', outcome: 'retryable_failure', code: 'rate_limited' },
+  ]);
+});
+
+test('backend attempt history and exhaustion never include raw exception or request data', async () => {
+  const secret = 'cookie=secret-token; https://private.example/path?q=private-query';
+  const harness = stubWorker('reddit', [
+    { backend: 'rdt-cli', authTier: 'anonymous', pagination: 'none', failWith: new SocialError('upstream_error', secret) },
+    { backend: 'OpenCLI', authTier: 'anonymous', pagination: 'none' },
+  ]);
+  const result = await executeSocial({ platform: 'reddit', action: 'search', query: secret }, optionsFor(harness, 'reddit'));
+  const attempts = (result.details as Record<string, unknown>).backendAttempts;
+  assert.deepEqual(attempts, [
+    { backend: 'rdt-cli', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error' },
+    { backend: 'OpenCLI', stage: 'normalize', outcome: 'success' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(attempts), /secret-token|private-query|private\.example/);
+
+  const exhausted = stubWorker('twitter', [
+    { backend: 'twitter-cli', authTier: 'cookie', pagination: 'none', failWith: new SocialError('upstream_error', secret) },
+  ]);
+  const error = await socialErrorOf('backend_unavailable', () => executeSocial({ platform: 'twitter', action: 'search', query: secret }, optionsFor(exhausted, 'twitter')));
+  assert.doesNotMatch(error.message, /secret-token|private-query|private\.example/);
+});
+
+test('terminal and cancelled social attempts preserve errors and never authorize fallback', async () => {
+  const original = Object.freeze(new SocialError('permission_denied', 'private'));
+  const terminal = stubWorker('reddit', [
+    { backend: 'rdt-cli', authTier: 'anonymous', pagination: 'none', failWith: original },
+    { backend: 'OpenCLI', authTier: 'anonymous', pagination: 'none' },
+  ]);
+  const error = await socialErrorOf('permission_denied', () => executeSocial({ platform: 'reddit', action: 'search', query: 'x' }, optionsFor(terminal, 'reddit')));
+  assert.equal(error.message, 'private');
+  assert.equal(error, original);
+  assert.deepEqual(backendAttemptsForError(error), [
+    { backend: 'rdt-cli', stage: 'execute', outcome: 'terminal_failure', code: 'permission_denied' },
+  ]);
+  assert.equal(Object.hasOwn(error, 'backendAttempts'), false);
+  assert.deepEqual(terminal.executes, ['rdt-cli']);
+
+  const cancelled = stubWorker('reddit', [
+    { backend: 'rdt-cli', authTier: 'anonymous', pagination: 'none', failWith: Object.assign(new Error('Aborted'), { name: 'AbortError' }) as SocialError },
+    { backend: 'OpenCLI', authTier: 'anonymous', pagination: 'none' },
+  ]);
+  await assert.rejects(() => executeSocial({ platform: 'reddit', action: 'search', query: 'x' }, optionsFor(cancelled, 'reddit')), (error: unknown) => {
+    assert.equal((error as Error).name, 'AbortError');
+    assert.deepEqual(backendAttemptsForError(error), [
+      { backend: 'rdt-cli', stage: 'execute', outcome: 'cancelled' },
+    ]);
+    return true;
+  });
+  assert.deepEqual(cancelled.executes, ['rdt-cli']);
+});
+
+test('pre-aborted social request has no dispatch diagnostic', async () => {
+  const harness = stubWorker('reddit', [{ backend: 'rdt-cli', authTier: 'anonymous', pagination: 'none' }]);
+  const signal = AbortSignal.abort();
+  await assert.rejects(() => executeSocial({ platform: 'reddit', action: 'search', query: 'x' }, { ...optionsFor(harness, 'reddit'), signal }), (error: unknown) => {
+    assert.deepEqual(backendAttemptsForError(error), []);
+    return true;
+  });
+  assert.deepEqual(harness.executes, []);
 });
 
 // ── Cursor pinning ──

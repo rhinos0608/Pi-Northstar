@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callNativeTool } from "../../src/native-tools.js";
 import { SocialError } from "../../src/social/social-contract.js";
+import { executeMedia } from "../../src/media/media.js";
+import { backendAttemptsForError } from "../../src/core/backend-attempt-history.js";
 
 function jsonResponse(body: string, status = 200): Response {
   return new Response(body, {
@@ -112,6 +114,64 @@ test("media tool infers youtube from a canonical watch URL", async () => {
       assert.equal(details.backend, "youtube-oembed");
     },
   );
+});
+
+test('media fallback records typed attempts without leaking API credentials or endpoints', async () => {
+  const seen: string[] = [];
+  await withFetch(async (input) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.startsWith('https://www.googleapis.com/youtube/v3')) return jsonResponse('{"items":[]}');
+    if (url.startsWith('https://www.youtube.com/oembed')) return jsonResponse('{"title":"Fallback","author_name":"a"}');
+    throw new Error('unexpected endpoint');
+  }, async () => {
+    const result = await callNativeTool('media',
+      { platform: 'youtube', action: 'details', id: 'safe-video' },
+      { env: { YOUTUBE_API_KEY: 'private-key-canary' }, lookup: offlineLookup });
+    const details = result.details as { backend: string; backendAttempts: unknown };
+    assert.equal(details.backend, 'youtube-oembed');
+    assert.deepEqual(details.backendAttempts, [
+      { backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error' },
+      { backend: 'youtube-oembed', stage: 'normalize', outcome: 'success' },
+    ]);
+    assert.doesNotMatch(JSON.stringify(details.backendAttempts), /private-key-canary|googleapis\.com|safe-video/);
+  });
+  assert.equal(seen.length, 2);
+});
+
+test('media terminal and exhausted errors retain safe histories without fallback on terminal', async () => {
+  const args = { platform: 'youtube', action: 'details', id: 'private-video' };
+  const options = { env: { YOUTUBE_API_KEY: 'private-key' }, lookup: offlineLookup };
+  let calls = 0;
+  await withFetch(async () => { calls++; return jsonResponse('{}', 401); }, async () => {
+    await assert.rejects(() => executeMedia('media', args, options), (error: unknown) => {
+      assert.ok(error instanceof SocialError);
+      assert.equal(error.code, 'authentication_required');
+      assert.deepEqual(backendAttemptsForError(error), [
+        { backend: 'youtube-data-api', stage: 'execute', outcome: 'terminal_failure', code: 'authentication_required' },
+      ]);
+      return true;
+    });
+  });
+  assert.equal(calls, 1);
+  calls = 0;
+  await withFetch(async (input) => {
+    calls++;
+    if (String(input).includes('googleapis.com')) return jsonResponse('{}', 429);
+    throw new Error('private-key: transport failed');
+  }, async () => {
+    await assert.rejects(() => executeMedia('media', args, options), (error: unknown) => {
+      assert.ok(error instanceof SocialError);
+      assert.equal(error.code, 'backend_unavailable');
+      assert.deepEqual(backendAttemptsForError(error), [
+        { backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'rate_limited' },
+        { backend: 'youtube-oembed', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error' },
+      ]);
+      assert.doesNotMatch(JSON.stringify(backendAttemptsForError(error)), /private-key|private-video/);
+      return true;
+    });
+  });
+  assert.equal(calls, 2);
 });
 
 test("media tool without platform or url rejects invalid_request", async () => {
@@ -378,7 +438,7 @@ test("youtube transcript malformed non-XML timedtext surfaces a youtube-transcri
           callNativeTool(
             "media",
             { platform: "youtube", action: "transcript", id: "abc123" },
-            { env: {} },
+            { env: {}, lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] },
           ),
         (err: unknown) =>
           err instanceof SocialError &&

@@ -75,6 +75,7 @@ import {
   type NorthstarEntityV1,
 } from '../result-contract.js';
 import { northstarTextResult, textResult } from '../core/tool-output.js';
+import { recordBackendAttempt, retainBackendAttempts, safeAttemptCode, safeFailureSummary, type BackendAttempt } from '../core/backend-attempt-history.js';
 import { isSocialWriteAction } from './social-write-contract.js';
 import { trySocialWrite } from './social-write-policy.js';
 
@@ -625,16 +626,22 @@ export async function executeSocial(
   const pinned = pinCursorPlans(request, eligible);
   const ordered = request.cursor === undefined ? orderPlans(platform, pinned) : [...pinned];
 
-  const failures: string[] = [];
+  const attempts: BackendAttempt[] = [];
   for (const plan of ordered) {
-    if (options.signal?.aborted) throw abortError();
+    if (options.signal?.aborted) throw retainBackendAttempts(abortError(), attempts);
     let payload: unknown;
     try {
       payload = await plan.execute(options.signal);
     } catch (error) {
-      if (isAbort(error)) throw error;
-      if (error instanceof SocialError && !error.retryable) throw error;
-      failures.push(`${plan.backend}: ${error instanceof Error ? error.message : String(error)}`);
+      if (isAbort(error)) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'cancelled' });
+        throw retainBackendAttempts(error, attempts);
+      }
+      if (error instanceof SocialError && !error.retryable) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'terminal_failure', code: safeAttemptCode(error) });
+        throw retainBackendAttempts(error, attempts);
+      }
+      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'retryable_failure', code: safeAttemptCode(error) });
       continue;
     }
     let page: SocialPageV1;
@@ -650,19 +657,26 @@ export async function executeSocial(
       }
       page = check.page;
     } catch (error) {
-      if (isAbort(error)) throw error;
-      if (error instanceof SocialError && !error.retryable) throw error;
-      failures.push(`${plan.backend}: ${error instanceof Error ? error.message : String(error)}`);
+      if (isAbort(error)) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'cancelled' });
+        throw retainBackendAttempts(error, attempts);
+      }
+      if (error instanceof SocialError && !error.retryable) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'terminal_failure', code: safeAttemptCode(error) });
+        throw retainBackendAttempts(error, attempts);
+      }
+      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'retryable_failure', code: safeAttemptCode(error) });
       continue;
     }
     // Valid empty results stop selection — never fall through to the next plan.
-    return buildSocialResult(platform, request, plan, page, warnings);
+    recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'success' });
+    return buildSocialResult(platform, request, plan, page, warnings, attempts);
   }
-  throw new SocialError(
+  throw retainBackendAttempts(new SocialError(
     'backend_unavailable',
-    `No usable ${platform} backend for ${request.action}. ${failures.join('; ')}`,
+    `No usable ${platform} backend for ${request.action}. ${safeFailureSummary(attempts)}`,
     { platform },
-  );
+  ), attempts);
 }
 
 function buildSocialResult(
@@ -671,6 +685,7 @@ function buildSocialResult(
   plan: SocialBackendPlan,
   page: SocialPageV1,
   warnings: string[],
+  attempts: readonly BackendAttempt[],
 ): BackendCallResult {
   const content = renderSocialPage(page);
   const allWarnings = [...warnings, ...page.warnings];
@@ -711,6 +726,7 @@ function buildSocialResult(
     pagination: page.pagination,
     partial: page.partial,
     warnings: allWarnings,
+    backendAttempts: attempts,
   };
   return northstarTextResult(content, legacyDetails, envelope);
 }

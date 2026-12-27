@@ -59,6 +59,8 @@ import { redactCliDiagnostics, requireCliPositional } from '../social/social-cli
 import { SocialError, type SocialPlatform } from '../social/social-contract.js';
 import { openCliChildEnv } from '../social/social-opencli.js';
 import { dedupeBy, northstarTextResult } from '../core/tool-output.js';
+import { carryBackendFailure, tagBackendFailure } from '../core/backend-failure-reason.js';
+import { recordBackendAttempt, retainBackendAttempts, safeAttemptCode, safeFailureSummary, type BackendAttempt } from '../core/backend-attempt-history.js';
 
 const USER_AGENT = 'pi-northstar/0.1';
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
@@ -335,7 +337,7 @@ function youtubeApiError(err: unknown, key: string, backend: string): Error {
   if (/HTTP 404/.test(message)) return new SocialError('not_found', detail, { platform: mediaPlatform('youtube'), backend });
   if (/HTTP 400/.test(message)) return new SocialError('invalid_request', detail, { platform: mediaPlatform('youtube'), backend });
   if (/HTTP 429/.test(message)) return new SocialError('rate_limited', detail, { platform: mediaPlatform('youtube'), backend });
-  return new SocialError('upstream_error', detail, { platform: mediaPlatform('youtube'), backend });
+  return carryBackendFailure(new SocialError('upstream_error', detail, { platform: mediaPlatform('youtube'), backend }), err);
 }
 
 const YOUTUBE_HOME = 'https://www.youtube.com/';
@@ -688,10 +690,10 @@ function youtubeOEmbedPlan(request: MediaRequest, lookup?: DnsLookup): MediaBack
       } catch (err) {
         if (isAbort(err)) throw err;
         const message = err instanceof Error ? err.message : String(err);
-        throw new SocialError('upstream_error', `youtube-oembed details failed: ${message}`, {
+        throw carryBackendFailure(new SocialError('upstream_error', `youtube-oembed details failed: ${message}`, {
           platform: mediaPlatform('youtube'),
           backend,
-        });
+        }), err);
       }
     },
   };
@@ -744,10 +746,10 @@ function requireCaptionTrack(playerJson: string): { baseUrl: string; language?: 
     });
   }
   if (!isTimedtextHostAllowed(track.baseUrl)) {
-    throw new SocialError('upstream_error', 'YouTube transcript is unavailable: caption host is not allowlisted', {
+    throw tagBackendFailure(new SocialError('upstream_error', 'YouTube transcript is unavailable: caption host is not allowlisted', {
       platform: mediaPlatform('youtube'),
       backend: YOUTUBE_TRANSCRIPT_BACKEND,
-    });
+    }), 'caption_host_denied');
   }
   return track;
 }
@@ -773,11 +775,11 @@ function transcriptDraftsFromTimedtext(timedtext: string): unknown {
   try {
     payload = JSON.parse(trimmed) as unknown;
   } catch (err) {
-    throw new SocialError(
+    throw tagBackendFailure(new SocialError(
       'malformed_upstream',
       `youtube-transcript: timedtext payload is neither valid XML nor valid JSON: ${err instanceof Error ? err.message : String(err)}`,
       { platform: mediaPlatform('youtube'), backend: YOUTUBE_TRANSCRIPT_BACKEND },
-    );
+    ), 'invalid_timedtext');
   }
   return draftFromJson3(payload);
 }
@@ -1097,6 +1099,7 @@ interface BuildMediaResultInput {
   plan: MediaBackendPlan;
   page: MediaPageV1;
   warnings: string[];
+  attempts: readonly BackendAttempt[];
 }
 
 function buildResultNotes(plan: MediaBackendPlan, page: MediaPageV1, allWarnings: string[]): string[] {
@@ -1134,7 +1137,7 @@ function buildResultEnvelope(input: BuildMediaResultInput, entities: NorthstarEn
 }
 
 function buildLegacyDetails(input: BuildMediaResultInput, allWarnings: string[]): Record<string, unknown> {
-  const { request, plan, page } = input;
+  const { request, plan, page, attempts } = input;
   return {
     platform: request.channel,
     channel: request.channel,
@@ -1145,6 +1148,7 @@ function buildLegacyDetails(input: BuildMediaResultInput, allWarnings: string[])
     pagination: page.pagination,
     partial: page.partial,
     warnings: allWarnings,
+    backendAttempts: attempts,
   };
 }
 
@@ -1196,16 +1200,22 @@ export async function executeMedia(
   const pinned = pinCursorPlans(request, eligible);
   const ordered = request.cursor === undefined ? orderMediaPlans(request.channel, pinned) : [...pinned];
 
-  const failures: string[] = [];
+  const attempts: BackendAttempt[] = [];
   for (const plan of ordered) {
-    if (options.signal?.aborted) throw abortError();
+    if (options.signal?.aborted) throw retainBackendAttempts(abortError(), attempts);
     let payload: unknown;
     try {
       payload = await plan.execute(options.signal);
     } catch (error) {
-      if (isAbort(error)) throw error;
-      if (error instanceof SocialError && !error.retryable) throw error;
-      failures.push(`${plan.backend}: ${error instanceof Error ? error.message : String(error)}`);
+      if (isAbort(error)) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'cancelled' });
+        throw retainBackendAttempts(error, attempts);
+      }
+      if (error instanceof SocialError && !error.retryable) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'terminal_failure', code: safeAttemptCode(error) }, error);
+        throw retainBackendAttempts(error, attempts);
+      }
+      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'execute', outcome: 'retryable_failure', code: safeAttemptCode(error) }, error);
       continue;
     }
     let page: MediaPageV1;
@@ -1220,15 +1230,22 @@ export async function executeMedia(
       }
       page = check.page;
     } catch (error) {
-      if (isAbort(error)) throw error;
-      if (error instanceof SocialError && !error.retryable) throw error;
-      failures.push(`${plan.backend}: ${error instanceof Error ? error.message : String(error)}`);
+      if (isAbort(error)) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'cancelled' });
+        throw retainBackendAttempts(error, attempts);
+      }
+      if (error instanceof SocialError && !error.retryable) {
+        recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'terminal_failure', code: safeAttemptCode(error) }, error);
+        throw retainBackendAttempts(error, attempts);
+      }
+      recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'retryable_failure', code: safeAttemptCode(error) }, error);
       continue;
     }
     // Valid empty results stop selection — never fall through to the next plan.
-    return buildMediaResult({ tool, request, plan, page, warnings });
+    recordBackendAttempt(attempts, { backend: plan.backend, stage: 'normalize', outcome: 'success' });
+    return buildMediaResult({ tool, request, plan, page, warnings, attempts });
   }
-  throw new SocialError('backend_unavailable', `No usable ${channel} backend for ${request.action}. ${failures.join('; ')}`, {
+  throw retainBackendAttempts(new SocialError('backend_unavailable', `No usable ${channel} backend for ${request.action}. ${safeFailureSummary(attempts)}`, {
     platform: mediaPlatform(channel),
-  });
+  }), attempts);
 }
