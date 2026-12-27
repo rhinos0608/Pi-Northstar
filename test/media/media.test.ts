@@ -438,7 +438,7 @@ test("youtube transcript malformed non-XML timedtext surfaces a youtube-transcri
           callNativeTool(
             "media",
             { platform: "youtube", action: "transcript", id: "abc123" },
-            { env: {} },
+            { env: {}, lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] },
           ),
         (err: unknown) =>
           err instanceof SocialError &&
