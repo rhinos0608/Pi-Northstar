@@ -134,6 +134,32 @@ test('failed adapter teardown still closes the owned proxy', async (t) => {
   assert.equal(proxyCloses, 1)
 })
 
+test('failed fresh navigate clears ownership and closes proxy even if adapter teardown rejects', async (t) => {
+  await closeBrowserSession()
+  t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
+  let proxyCloses = 0
+  let constructed = 0
+  setBrowserRouteSeamsForTest({
+    createProxy: () => fakeProxy(async () => 'http://127.0.0.1:12345', async () => { proxyCloses++ }),
+    resolveExecutable: async () => '/fake/agent-browser',
+    createAdapter: () => {
+      constructed++
+      if (constructed === 1) {
+        return {
+          execute: async () => { throw new Error('navigate failed') },
+          close: async () => { throw new Error('adapter close failed') },
+        } as unknown as AgentBrowserAdapter
+      }
+      return fakeAdapter()
+    },
+  })
+  await assert.rejects(browser(target, { env }), /adapter close failed/)
+  assert.equal(proxyCloses, 1)
+  const next = await browser(target, { env })
+  assert.equal(next.failureCategory, undefined, 'failed transition must not leave stale confinement or busy state')
+  assert.equal(constructed, 2)
+})
+
 test('abort during executable resolution prevents publishing and cleans up proxy', async (t) => {
   await closeBrowserSession()
   t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
