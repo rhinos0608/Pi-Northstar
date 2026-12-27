@@ -128,6 +128,35 @@ test('positive fallback is degraded; failed sibling identities require known reg
   assert.doesNotMatch(JSON.stringify(fallback), /secret-unknown|private-query|fake-key|secret-reason/);
 });
 
+test('working baseline advances while degraded but preserves healthy evidence across repeated regressions', async () => {
+  let now = 100;
+  let partial = true;
+  const monitor = new ReachHealthMonitor(async () => result('v2ex', 'get_community', 'v2ex-api-v2', [entity], partial), () => now);
+  const first = fresh(await monitor.check(request, env));
+  assert.equal(first.status, 'degraded');
+  assert.equal(first.lastWorkingAt, 100);
+  assert.equal(first.regression, false);
+  now = 200;
+  assert.equal(fresh(await monitor.check(request, env)).lastWorkingAt, 200);
+  partial = false;
+  now = 300;
+  const healthy = fresh(await monitor.check(request, env));
+  assert.equal(healthy.recovered, false);
+  assert.equal(healthy.lastWorkingAt, 300);
+  partial = true;
+  now = 400;
+  const regression = fresh(await monitor.check(request, env));
+  assert.equal(regression.regression, true);
+  assert.equal(regression.lastWorkingAt, 300);
+  now = 500;
+  assert.equal(fresh(await monitor.check(request, env)).lastWorkingAt, 300);
+  partial = false;
+  now = 600;
+  const recovered = fresh(await monitor.check(request, env));
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.lastWorkingAt, 600);
+});
+
 test('cancellation does not overwrite prior health; identical concurrent live checks cannot overlap', async () => {
   let started = 0;
   let wait = false;
