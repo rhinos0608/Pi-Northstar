@@ -17,7 +17,7 @@ import { isPdfUrl, extractWebAccessPdfText, loadUnpdfExtractor, WEB_ACCESS_PDF_M
 import { pdfSparsePageWarnings } from './web/access/web-access-pdf-diagnostics.js';
 import { describeFetchedImage, fetchRemoteImage, isImageUrl } from './web/access/web-access-image.js';
 import { selectWebAccessReaderKind } from './web/access/web-access-specialization.js';
-import { parseLeverPostingUrl, readLeverPosting } from './web/access/lever-posting.js';
+import { admitLeverPostingFetch, LeverPostingError, parseLeverPostingUrl, readLeverPosting } from './web/access/lever-posting.js';
 import { executeSocial, type ExecuteSocialOptions } from './social/social.js';
 import {
   extractSelectorsFromUrl,
@@ -1499,8 +1499,9 @@ export async function dispatchSpecializedUrl(url: string, options: NativeFetchOp
       ...(options.rawFetchImpl ? { fetchImpl: options.rawFetchImpl } : {}),
     });
     const parsed = observation.state === 'observed'
-      ? parseEntity({ id: lever.id, url: lever.url, title: observation.title ?? lever.url, snippet: JSON.stringify(observation), source: 'web' }, { source: 'web', kind: 'article' })
+      ? parseEntity({ id: lever.id, url: lever.url, title: observation.title, snippet: JSON.stringify(observation), source: 'web' }, { source: 'web', kind: 'article' })
       : undefined;
+    if (parsed && !parsed.ok) throw new LeverPostingError('Lever posting evidence validation failed');
     const envelope = buildNorthstarResult({
       request: { tool: 'fetch', channel: 'web', action: 'read' },
       outcomes: [{ source: 'web', backend: 'lever-postings-api', entities: parsed?.ok ? [parsed.entity] : [] }],
@@ -1599,7 +1600,8 @@ async function agenticBrowseInner(args: Record<string, unknown>, options: Native
   if (typeof args.maxChars === 'number') readInput.maxChars = args.maxChars;
   const { request } = validateWebRequest(readInput);
   const maxChars = request.maxChars;
-  // Direct browse must not downgrade a Lever posting to an HTML/credentialed reader.
+  // Direct browse must not downgrade or silently ignore posting read options.
+  admitLeverPostingFetch(args);
   if (parseLeverPostingUrl(url)) return (await dispatchSpecializedUrl(url, options))!;
 
   // Try Scrapling bridge if available (auto-detect)
@@ -1988,12 +1990,7 @@ async function dispatchFetchInner(args: Record<string, unknown>, options: Native
   }
   // The named posting path is read-only and exact: other fetch modes and
   // query/crawl routes must not bypass it into an HTML or /apply reader.
-  const leverUrls = [args.url, ...(Array.isArray(args.urls) ? args.urls : [])];
-  if (leverUrls.some((url) => typeof url === 'string' && parseLeverPostingUrl(url))) {
-    if ((args.mode !== undefined && args.mode !== 'readable') || args.siteMap === true || args.query !== undefined || args.topK !== undefined) {
-      throw new Error('Lever posting supports only queryless readable fetch');
-    }
-  }
+  admitLeverPostingFetch(args);
   // Sitemap mode intercepts before read/crawl routing: strict boolean,
   // combos rejected inside siteMapFetch before any dispatch.
   if (args.siteMap !== undefined) {

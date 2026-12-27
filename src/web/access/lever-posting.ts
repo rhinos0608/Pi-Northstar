@@ -1,4 +1,4 @@
-import { validateHttpUrl } from '../../core/http.js';
+import { safeResponseJson, validateHttpUrl } from '../../core/http.js';
 import { sanitizeInlineDataUris } from '../../core/data-uri-sanitize.js';
 import { resolvePublicHostname, type DnsLookup } from '../../network-policy.js';
 
@@ -11,18 +11,47 @@ export interface LeverPostingUrl {
 
 const ID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const PATH = new RegExp(`^/([a-zA-Z0-9][a-zA-Z0-9-]{0,99})/(${ID})$`);
-const TRACKING = /^(utm_[a-z0-9_]+|ref|source)$/i;
+const TRACKING = /^(utm_[a-z0-9_]+|ref|source|lever-source)$/i;
+const BOARD = /^\/[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/?$/;
 
-/** Undefined only for other hosts; malformed Lever-hosted URLs fail closed. */
+export class LeverPostingError extends Error {
+  override name = 'LeverPostingError';
+  readonly code: 'invalid_input' | 'upstream_error';
+
+  constructor(message: string, code: 'invalid_input' | 'upstream_error' = 'upstream_error') {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Only root and a plain board index are eligible for generic page reading. */
+function isPublicBoardIndex(url: URL): boolean {
+  if (url.pathname === '/') return !url.search;
+  if (!BOARD.test(url.pathname)) return false;
+  return [...url.searchParams.keys()].every((key) => key === 'location');
+}
+
+/** Reject unsupported posting compositions before any provider dispatch. */
+export function admitLeverPostingFetch(args: Record<string, unknown>): void {
+  const urls = [args.url, ...(Array.isArray(args.urls) ? args.urls : [])];
+  if (!urls.some((url) => typeof url === 'string' && parseLeverPostingUrl(url))) return;
+  if (args.urls !== undefined || (args.mode !== undefined && args.mode !== 'readable') || args.siteMap !== undefined ||
+    args.query !== undefined || args.topK !== undefined || args.maxChars !== undefined || args.maxPages !== undefined || args.followLinks !== undefined) {
+    throw new LeverPostingError('Lever posting supports only queryless readable fetch', 'invalid_input');
+  }
+}
+
+/** Undefined for other hosts and explicitly admitted public board indexes; malformed posting attempts fail closed. */
 export function parseLeverPostingUrl(raw: string): LeverPostingUrl | undefined {
   let url: URL;
   try { url = new URL(raw); } catch { return undefined; }
   const host = url.hostname.toLowerCase();
-  if (host === 'jobs.lever.co.' || host === 'jobs.eu.lever.co.') throw new Error('Unsupported Lever posting URL');
+  if (host === 'jobs.lever.co.' || host === 'jobs.eu.lever.co.') throw new LeverPostingError('Unsupported Lever posting URL');
   if (host !== 'jobs.lever.co' && host !== 'jobs.eu.lever.co') return undefined;
-  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) throw new Error('Unsupported Lever posting URL');
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) throw new LeverPostingError('Unsupported Lever posting URL');
+  if (isPublicBoardIndex(url)) return undefined;
   const match = PATH.exec(url.pathname);
-  if (!match || [...url.searchParams.keys()].some((key) => !TRACKING.test(key))) throw new Error('Unsupported Lever posting URL');
+  if (!match || [...url.searchParams.keys()].some((key) => !TRACKING.test(key))) throw new LeverPostingError('Unsupported Lever posting URL');
   const site = match[1]!;
   const id = match[2]!.toLowerCase();
   const canonical = `https://${url.hostname}/${site}/${id}`;
@@ -68,38 +97,32 @@ export async function readLeverPosting(
   }
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error(response.status >= 300 && response.status < 400 ? 'Lever posting redirect rejected' : 'Lever posting upstream failure');
+    throw new LeverPostingError(response.status >= 300 && response.status < 400 ? 'Lever posting redirect rejected' : 'Lever posting upstream failure');
   }
   if (!/^application\/(json|[a-z0-9.-]+\+json)(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     await response.body?.cancel();
-    throw new Error('Lever posting response is not JSON');
-  }
-  const limit = 1_000_000;
-  const length = Number(response.headers.get('content-length'));
-  if (length > limit) { await response.body?.cancel(); throw new Error('Lever posting response too large'); }
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Lever posting response missing body');
-  const parts: Uint8Array[] = [];
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > limit) { await reader.cancel(); throw new Error('Lever posting response too large'); }
-    parts.push(value);
+    throw new LeverPostingError('Lever posting response is not JSON');
   }
   let payload: unknown;
-  try { payload = JSON.parse(new TextDecoder().decode(Buffer.concat(parts))); }
-  catch { throw new Error('Lever posting response malformed'); }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Lever posting response malformed');
+  try { payload = await safeResponseJson(response, posting.apiUrl, 1_000_000); }
+  catch (error) {
+    if (signal.aborted) throw error;
+    throw new LeverPostingError('Lever posting response malformed or too large');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new LeverPostingError('Lever posting response malformed');
   const data = payload as Record<string, unknown>;
-  if (typeof data.id !== 'string' || data.id.toLowerCase() !== posting.id || data.hostedUrl !== posting.url || typeof data.text !== 'string') {
-    throw new Error('Lever posting identity mismatch');
+  if (typeof data.id !== 'string' || data.id.toLowerCase() !== posting.id || data.hostedUrl !== posting.url) {
+    throw new LeverPostingError('Lever posting identity mismatch');
+  }
+  if (typeof data.text !== 'string' || !data.text.trim()) {
+    throw new LeverPostingError('Lever posting response missing title');
   }
   const categories = data.categories && typeof data.categories === 'object' && !Array.isArray(data.categories)
     ? data.categories as Record<string, unknown> : {};
   const clean = (value: string, field: string): string => sanitizeInlineDataUris(value.slice(0, 500), `fetch.lever.${field}`).text;
-  const observation: LeverPostingObservation = { ...base, state: 'observed', title: clean(data.text, 'title') };
+  const title = clean(data.text, 'title');
+  if (!title.trim()) throw new LeverPostingError('Lever posting response missing title');
+  const observation: LeverPostingObservation = { ...base, state: 'observed', title };
   for (const field of ['location', 'commitment', 'team', 'department'] as const) {
     const value = categories[field];
     if (typeof value === 'string' && value.trim()) observation[field] = clean(value, field);

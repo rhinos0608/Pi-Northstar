@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dispatchFetch } from '../src/native-fetch.js';
+import { agenticBrowse, dispatchFetch } from '../src/native-fetch.js';
 import { callNativeTool as callRegisteredTool } from '../src/native-tools.js';
 
 // Exercise the fetch.read executor directly: the command wrapper does not expose the HTTP fixture seam.
@@ -30,7 +30,7 @@ function fetchWith(response: Response, visits: string[]) {
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 const opts = (fetchImpl: typeof fetch) => ({ env: {}, lookup, rawFetchImpl: fetchImpl });
 
-for (const url of [hosted, `${hosted}?utm_source=newsletter&ref=homepage`]) {
+for (const url of [hosted, `${hosted}?utm_source=newsletter&ref=homepage`, `${hosted}?lever-source=LinkedIn`]) {
   test(`fetch.read observes exact fictional Lever posting (${url === hosted ? 'canonical' : 'tracking'})`, async () => {
     const visits: string[] = [];
     const result = await callNativeTool('fetch', { url }, opts(fetchWith(json(fixture), visits) as typeof fetch));
@@ -63,6 +63,18 @@ test('fetch.read EU-hosted fictional posting uses only documented EU API host', 
   assert.equal((result.details as { state: string }).state, 'observed');
 });
 
+test('fetch.read preserves generic public Lever board index/root reads', async () => {
+  for (const url of ['https://jobs.lever.co/', 'https://jobs.lever.co/fictional-board', 'https://jobs.lever.co/fictional-board/?location=Remote']) {
+    const visits: string[] = [];
+    const result = await callNativeTool('fetch', { url }, {
+      env: {}, rawFetchImpl: fetchWith(json(fixture), visits) as typeof fetch,
+      fetchPageText: async () => '<html><title>Example board</title><body>Generic board index</body></html>',
+    });
+    assert.match(JSON.stringify(result), /Generic board index/);
+    assert.deepEqual(visits, []);
+  }
+});
+
 test('fetch.read distinguishes missing posting from upstream failure', async () => {
   const visits: string[] = [];
   const missing = await callNativeTool('fetch', { url: hosted }, opts(fetchWith(new Response('', { status: 404 }), visits) as typeof fetch));
@@ -77,10 +89,22 @@ test('fetch.read rejects malformed, apply, credentialed and query-authority Leve
   for (const url of [`${hosted}/apply`, `${hosted}?key=private`, `https://user:pass@jobs.lever.co/fictional-board/${id}`, `http://jobs.lever.co/fictional-board/${id}`, `https://jobs.lever.co/fictional-board/not-a-uuid`, `${hosted}#apply`, hosted.replace('jobs.lever.co', 'jobs.lever.co.')]) {
     await assert.rejects(() => callNativeTool('fetch', { url }, options), /Unsupported Lever posting URL/);
   }
-  for (const args of [{ url: hosted, mode: 'raw' }, { url: hosted, query: 'engineering' }, { url: hosted, siteMap: true }, { urls: [hosted], mode: 'answer', prompt: 'role?' }]) {
+  for (const args of [{ url: hosted, mode: 'raw' }, { url: hosted, query: 'engineering' }, { url: hosted, siteMap: true }, { url: hosted, maxChars: 100 }, { urls: [hosted], mode: 'answer', prompt: 'role?' }, { urls: ['https://example.org', hosted] }]) {
     await assert.rejects(() => callNativeTool('fetch', args, options), /Lever posting supports only queryless readable fetch/);
   }
+  await assert.rejects(() => agenticBrowse({ url: hosted, maxChars: 20 }, options), /Lever posting supports only queryless readable fetch/);
   assert.deepEqual(visits, []);
+});
+
+test('fetch.read rejects empty titles and oversized or malformed API bodies without exposing raw content', async () => {
+  for (const response of [json({ ...fixture, text: '  ' }), json({ ...fixture, text: '' }), new Response('SECRET_BODY', { headers: { 'content-type': 'application/json', 'content-length': '1000001' } }), new Response('SECRET_BODY', { headers: { 'content-type': 'application/json' } }), new Response('x'.repeat(1_000_001), { headers: { 'content-type': 'application/json' } })]) {
+    const visits: string[] = [];
+    await assert.rejects(() => callNativeTool('fetch', { url: hosted }, opts(fetchWith(response, visits) as typeof fetch)), (error: Error) => {
+      assert.ok(!error.message.includes('SECRET_BODY'));
+      return true;
+    });
+    assert.deepEqual(visits, [api]);
+  }
 });
 
 test('fetch.read rejects mismatched identity, redirect and invalid JSON without page fallback', async () => {
@@ -104,6 +128,8 @@ test('registered fetch.read handler preserves named API provenance with fictiona
     assert.equal(command.data.site, 'fictional-board');
     assert.equal(command.data.id, id);
     assert.equal(command.data.state, 'observed');
+    await assert.rejects(() => callRegisteredTool('fetch', { url: hosted, maxChars: 20 }, { env: {}, lookup }), /Lever posting supports only queryless readable fetch/);
+    assert.deepEqual(visits, [api]);
   } finally {
     globalThis.fetch = originalFetch;
   }
