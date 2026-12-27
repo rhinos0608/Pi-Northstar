@@ -1,3 +1,4 @@
+import { backendFailureReason, safeBackendFailureExplanation, type BackendFailureReason } from './backend-failure-reason.js';
 import { SocialError, type SocialErrorCode } from '../social/social-core.js';
 
 const SAFE_CODES: ReadonlySet<string> = new Set([
@@ -12,6 +13,7 @@ export interface BackendAttempt {
   stage: 'execute' | 'normalize';
   outcome: 'retryable_failure' | 'terminal_failure' | 'cancelled' | 'success';
   code?: SocialErrorCode | 'untyped_error';
+  reason?: BackendFailureReason;
 }
 
 /** Only closed error codes may enter diagnostics; arbitrary values are never stringified. */
@@ -24,15 +26,19 @@ export function safeAttemptCode(error: unknown): SocialErrorCode | 'untyped_erro
 }
 
 /** The caller supplies only registry-admitted plans. Keep records bounded. */
-export function recordBackendAttempt(history: BackendAttempt[], attempt: BackendAttempt): void {
+export function recordBackendAttempt(history: BackendAttempt[], attempt: BackendAttempt, error?: unknown): void {
   if (history.length === 16) history.shift();
-  history.push(attempt);
+  const reason = backendFailureReason(error);
+  history.push(reason === undefined ? attempt : { ...attempt, reason });
 }
 
 export function safeFailureSummary(history: readonly BackendAttempt[]): string {
   return history
     .filter((attempt) => attempt.outcome === 'retryable_failure')
-    .map((attempt) => `${attempt.backend}: ${attempt.code ?? 'untyped_error'}`)
+    .map((attempt) => {
+      const explanation = attempt.reason === undefined ? undefined : safeBackendFailureExplanation(attempt.reason);
+      return `${attempt.backend}: ${attempt.code ?? 'untyped_error'}${explanation === undefined ? '' : ` (${explanation})`}`;
+    })
     .join('; ');
 }
 

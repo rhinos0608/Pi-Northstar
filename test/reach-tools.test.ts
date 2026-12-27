@@ -502,15 +502,18 @@ test('youtube details: keyless oEmbed is the fallback tier after Data API retrya
 });
 
 test('youtube details without key surfaces the oEmbed error (no web fallback)', async () => {
+  let requests = 0;
   await withFetch(async (input) => {
+    requests++;
     assert.match(String(input), /^https:\/\/www\.youtube\.com\/oembed/);
     return new Response('noembed', { status: 404 });
   }, async () => {
     await assert.rejects(
-      () => callNativeTool('media', { platform: 'youtube', action: 'details', id: 'vid123' }, { env: {} }),
+      () => callNativeTool('media', { platform: 'youtube', action: 'details', id: 'vid123' }, { env: {}, lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] }),
       /not valid JSON/,
     );
   });
+  assert.equal(requests, 1);
 });
 
 test('youtube details: keyed auth failure fails closed', async () => {
@@ -846,10 +849,11 @@ test('youtube transcript: non-allowlisted caption host rejected before fetch', a
     throw new Error(`unexpected fetch ${url}`);
   }, async () => {
     await assert.rejects(
-      () => callNativeTool('media', { platform: 'youtube', action: 'transcript', id: 'abc123' }, { env: {} }),
+      () => callNativeTool('media', { platform: 'youtube', action: 'transcript', id: 'abc123' }, { env: {}, lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] }),
       /not allowlisted/,
     );
   });
+  assert.equal(fetched.length, 1);
   assert.ok(!fetched.some((url) => url.includes('evil.example')), 'evil caption host must never be fetched');
 });
 

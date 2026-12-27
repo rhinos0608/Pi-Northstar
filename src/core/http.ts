@@ -1,3 +1,4 @@
+import { tagBackendFailure } from './backend-failure-reason.js';
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1_000_000;
 
@@ -122,7 +123,7 @@ export async function fetchJsonNoRedirect(url: string, headersOrSignal: Record<s
   }
   const response = await fetch(validated, fetchInit(headers, effectiveSignal, timeoutMs, 'manual'));
   if (response.status >= 300 && response.status < 400) {
-    throw new Error(`Redirect rejected for ${url}: credentials are never forwarded off the fixed host`);
+    throw tagBackendFailure(new Error(`Redirect rejected for ${url}: credentials are never forwarded off the fixed host`), 'redirect_rejected');
   }
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
   return safeResponseJson(response, url);
@@ -164,7 +165,13 @@ function isByteStringSafe(value: string): boolean {
 }
 
 export async function safeResponseJson(response: Response, url: string, maxBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<unknown> {
-  return JSON.parse(await safeResponseText(response, url, maxBytes));
+  const body = await safeResponseText(response, url, maxBytes);
+  try {
+    return JSON.parse(body);
+  } catch (error) {
+    if (error instanceof SyntaxError) tagBackendFailure(error, 'invalid_json');
+    throw error;
+  }
 }
 
 export function requestOptions(headersOrSignal: Record<string, string> | AbortSignal, signal?: AbortSignal): { headers: Record<string, string>; effectiveSignal?: AbortSignal } {

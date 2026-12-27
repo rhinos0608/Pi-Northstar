@@ -109,9 +109,9 @@ test('positive fallback is degraded; failed sibling identities require known reg
     const backend = useFallback ? 'youtube-oembed' : 'youtube-data-api';
     const value = result('youtube', 'details', backend, [ytEntity], false, 'media');
     return { ...value, details: { ...value.details, backendAttempts: useFallback ? [
-      { backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error', raw: 'private-query' },
+      { backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error', reason: 'invalid_json', raw: 'private-query' },
       { backend: 'secret-unknown', stage: 'execute', outcome: 'retryable_failure' },
-      { backend: 'youtube-oembed', stage: 'normalize', outcome: 'success' },
+      { backend: 'youtube-oembed', stage: 'normalize', outcome: 'success', reason: 'secret-reason' },
     ] : [] } };
   });
   const config = { YOUTUBE_API_KEY: 'fake-key' };
@@ -122,8 +122,8 @@ test('positive fallback is degraded; failed sibling identities require known reg
   assert.equal(fallback.status, 'degraded');
   assert.equal(fallback.regression, true);
   assert.deepEqual(fallback.failedBackends, ['youtube-data-api']);
-  assert.deepEqual(fallback.attempts, [{ backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error' }, { backend: 'youtube-oembed', stage: 'normalize', outcome: 'success' }]);
-  assert.doesNotMatch(JSON.stringify(fallback), /secret-unknown|private-query|fake-key/);
+  assert.deepEqual(fallback.attempts, [{ backend: 'youtube-data-api', stage: 'execute', outcome: 'retryable_failure', code: 'upstream_error', reason: 'invalid_json' }, { backend: 'youtube-oembed', stage: 'normalize', outcome: 'success' }]);
+  assert.doesNotMatch(JSON.stringify(fallback), /secret-unknown|private-query|fake-key|secret-reason/);
 });
 
 test('cancellation does not overwrite prior health; identical concurrent live checks cannot overlap', async () => {

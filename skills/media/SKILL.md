@@ -11,6 +11,8 @@ diagnostic list of registry-admitted backend attempts. The `execute` or
 without exposing raw exception text, request content, credentials, or URLs.
 This is observation only: it never changes eligibility, authority, or
 retryable-only fallback policy. Cancellation and terminal errors still stop.
+Selected failures also carry a closed, code-owned `reason` (such as
+`redirect_rejected`), never a parsed upstream error message.
 
 For programmatic integrations, `backendAttemptsForError(error)` returns the
 same safe history on a dispatched failure or cancellation, with

@@ -879,6 +879,7 @@ test('reddit: abort during CLI command propagates AbortError without falling thr
 test('youtube Data API: redirect is rejected, never followed cross-host, key stays redacted', async () => {
   const secretKey = 'redirect-secret-key';
   let observedRedirect: string | undefined;
+  const fetched: string[] = [];
   // The URL carries the API key; a 3xx must be rejected before any follow. The
   // mock throws on any other URL, proving no second request/redirect target is
   // ever fetched, and the surfaced error must not contain the key value. The
@@ -887,6 +888,7 @@ test('youtube Data API: redirect is rejected, never followed cross-host, key sta
   await assert.rejects(
     withFetch(async (input, init) => {
       const url = String(input);
+      fetched.push(url);
       if (url.startsWith('https://www.googleapis.com/youtube/v3/')) {
         observedRedirect = init?.redirect;
         return new Response('', { status: 302, headers: { location: 'https://evil.example/search' } });
@@ -894,6 +896,7 @@ test('youtube Data API: redirect is rejected, never followed cross-host, key sta
       throw new Error(`unexpected fetch ${url}`);
     }, () => callNativeTool('media', { platform: 'youtube', action: 'search', query: 'test' }, {
       env: { YOUTUBE_API_KEY: secretKey },
+      lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
     })),
     (err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
@@ -902,6 +905,7 @@ test('youtube Data API: redirect is rejected, never followed cross-host, key sta
       return true;
     },
   );
+  assert.equal(fetched.length, 1);
   assert.equal(observedRedirect, 'manual', 'YouTube Data API request must never follow redirects');
 });
 

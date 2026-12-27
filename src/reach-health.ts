@@ -5,6 +5,7 @@ import { backendCapability, channelCapability } from './capabilities.js';
 import { validateNorthstarResult } from './result-contract.js';
 import { SocialError, type SocialErrorCode } from './social/social-contract.js';
 import { backendAttemptsForError, safeAttemptCode, safeAttemptCodeValue, type BackendAttempt } from './core/backend-attempt-history.js';
+import { safeBackendFailureReasonValue } from './core/backend-failure-reason.js';
 
 export const REACH_CHECK_TTL_MS = 15 * 60_000;
 const CHECK_TIMEOUT_MS = 20_000;
@@ -122,7 +123,8 @@ function safeAttempts(probe: Probe, input: unknown): { attempts?: Readonly<Backe
       || (row.outcome !== 'retryable_failure' && row.outcome !== 'terminal_failure' && row.outcome !== 'cancelled' && row.outcome !== 'success')) continue;
     const failure = row.outcome === 'retryable_failure' || row.outcome === 'terminal_failure';
     const code = failure ? safeAttemptCodeValue(row.code) : undefined;
-    attempts.push({ backend: row.backend, stage: row.stage, outcome: row.outcome, ...(code === undefined ? {} : { code }) });
+    const reason = failure ? safeBackendFailureReasonValue(row.reason) : undefined;
+    attempts.push({ backend: row.backend, stage: row.stage, outcome: row.outcome, ...(code === undefined ? {} : { code }), ...(reason === undefined ? {} : { reason }) });
   }
   if (!attempts.length) return {};
   const failedBackends = [...new Set(attempts.filter(a => a.outcome === 'retryable_failure' || a.outcome === 'terminal_failure').map(a => a.backend))];
