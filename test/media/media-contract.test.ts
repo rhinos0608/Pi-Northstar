@@ -377,3 +377,19 @@ test('validateMediaRequest rejects non-object input with invalid_request', () =>
     mediaError('invalid_request', () => validateMediaRequest(bad as never));
   }
 });
+
+
+test('non-HTTP, malformed and credential-bearing media URLs fail before backend admission without exposing input', () => {
+  for (const channel of ['rss', 'youtube', 'bilibili'] as const) {
+    const action = channel === 'rss' ? 'feed' : 'details';
+    for (const url of ['file:///private-path-canary', 'not-url-canary', 'https://user:password-canary@example.com/x']) {
+      assert.throws(() => validateMediaRequest({ channel, action, url }), error => {
+        assert.ok(error instanceof SocialError);
+        assert.equal(error.code, 'invalid_request');
+        assert.equal(error.retryable, false);
+        assert.doesNotMatch(error.message, /canary/);
+        return true;
+      });
+    }
+  }
+});
