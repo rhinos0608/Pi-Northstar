@@ -753,6 +753,21 @@ test('Facebook group/post selectors map to closed read adapters', () => {
   assert.throws(()=>buildOpenCliArgs(makeRequest({action:'get_post',query:undefined,postId:'999',url:'https://www.facebook.com/groups/123/posts/456/'})));
 });
 
+test('supplemental OpenCLI whoami logged-out row retains typed authentication failure', async () => {
+  const worker = createOpenCliExtraWorker({ exec: okJson({ ok: true, data: [{ logged_in: false }] }) });
+  await assert.rejects(() => executeSocial(
+    { platform: 'instagram', action: 'get_self_profile' },
+    { workers: { instagram: worker }, env: {} },
+  ), (error: unknown) => {
+    assert.ok(error instanceof SocialError);
+    assert.deepEqual(backendAttemptsForError(error), [
+      { backend: 'opencli-extra', stage: 'normalize', outcome: 'terminal_failure', code: 'authentication_required' },
+    ]);
+    assert.equal(error.code, 'authentication_required');
+    return true;
+  });
+});
+
 test('Facebook account and public read extras use closed commands', () => {
   for (const [action,command] of Object.entries({get_groups:'groups',get_events:'events',get_friend_suggestions:'friends',get_memories:'memories',get_marketplace_inbox:'marketplace-inbox',get_marketplace_listings:'marketplace-listings',get_self_profile:'whoami'})) {
     assert.equal(buildOpenCliArgs(makeRequest({action,query:undefined}))?.[2], command);

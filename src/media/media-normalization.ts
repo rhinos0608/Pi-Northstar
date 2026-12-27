@@ -176,9 +176,15 @@ function normalizeYoutubeVideoRow(item: unknown, warnings: string[]): MediaEntit
 }
 
 export function youtubeItemsOf(payload: unknown): { items: unknown[]; nextPageToken?: string } {
-  if (typeof payload !== 'object' || payload === null) return { items: [] };
-  const record = payload as Record<string, unknown>;
-  const items = Array.isArray(record['items']) ? record['items'] as unknown[] : [];
+  const record = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : undefined;
+  if (!Array.isArray(record?.['items'])) {
+    throw tagBackendFailure(new SocialError('malformed_upstream', 'youtube-data-api response requires an items array', {
+      platform: mediaPlatform('youtube'), backend: 'youtube-data-api',
+    }), 'invalid_youtube_items');
+  }
+  const items = record['items'] as unknown[];
   const nextPageToken = typeof record['nextPageToken'] === 'string' && record['nextPageToken'].length > 0
     ? record['nextPageToken'] as string
     : undefined;

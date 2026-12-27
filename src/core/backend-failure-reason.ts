@@ -6,6 +6,7 @@ const REASONS = {
   invalid_timedtext: 'timedtext payload is neither valid XML nor valid JSON',
   session_not_authenticated: 'connected session reports not logged in',
   missing_oembed_title: 'oEmbed response has no video title',
+  invalid_youtube_items: 'YouTube Data API response has no items array',
 } as const;
 
 export type BackendFailureReason = keyof typeof REASONS;

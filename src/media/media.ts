@@ -647,12 +647,13 @@ async function fetchYoutubeDataItems(request: MediaRequest, key: string, backend
   const url = youtubeApiUrl(request.action, request, key, pageToken);
   // The request URL carries the API key: redirects must never be followed
   // off the fixed Google host (credential-routing control).
+  let data: unknown;
   try {
-    const data = await fetchJsonNoRedirect(url, {}, fetchCtx.signal, undefined, fetchCtx.lookup);
-    return youtubeItemsOf(data);
+    data = await fetchJsonNoRedirect(url, {}, fetchCtx.signal, undefined, fetchCtx.lookup);
   } catch (err) {
     throw youtubeApiError(err, key, backend);
   }
+  return youtubeItemsOf(data);
 }
 
 function requireDetailsItems(request: MediaRequest, backend: string, items: unknown[]): void {
