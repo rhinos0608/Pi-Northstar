@@ -170,6 +170,23 @@ test('timeout is recorded separately from user abort; in-flight configuration ch
   assert.equal(changed.snapshots('v2ex', request.action, mutable)[0]?.freshness, 'not_checked');
 });
 
+test('caller abort coincident with deadline wins without recording a timeout', async () => {
+  const controller = new AbortController();
+  let finish: ((value: ReturnType<typeof result>) => void) | undefined;
+  const monitor = new ReachHealthMonitor((_tool, _args, _env, signal) => {
+    signal.addEventListener('abort', () => controller.abort(), { once: true });
+    return new Promise(resolve => { finish = resolve; });
+  }, Date.now, 15);
+  const pending = monitor.check(request, env, controller.signal);
+  try {
+    await assert.rejects(pending, /cancelled/);
+    assert.equal(monitor.snapshots('v2ex', request.action, env)[0]?.freshness, 'not_checked');
+    await assert.rejects(() => monitor.check(request, env), /in progress/);
+  } finally {
+    finish?.(result());
+  }
+});
+
 test('non-cooperative runner cannot defeat deadline or cancellation and remains single-flight until settled', async () => {
   let finish: ((value: ReturnType<typeof result>) => void) | undefined;
   let calls = 0;
