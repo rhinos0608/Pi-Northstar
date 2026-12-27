@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,33 @@ test('adapter status reports exact executable version without browser launch', a
   const result = await adapter.status();
   assert.match(String(result.details && (result.details as Record<string, unknown>).version), /0\.43\.0/);
   await adapter.close();
+});
+
+test('adapter close preserves caller-owned runtime roots and their unrelated files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'northstar-owned-runtime-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executablePath = join(root, 'fake-agent-browser.cjs');
+  await writeFile(executablePath, '#!/usr/bin/env node\nif (process.argv[2] === "--version") console.log("0.43.0"); else console.log(JSON.stringify({ success: true, data: {} }));\n');
+  await chmod(executablePath, 0o755);
+  for (const source of ['constructor', 'command'] as const) {
+    const runtimeRoot = join(root, source);
+    await mkdir(runtimeRoot);
+    const sentinel = join(runtimeRoot, 'unrelated.txt');
+    await writeFile(sentinel, 'keep');
+    const adapter = new AgentBrowserAdapter(source === 'constructor' ? { executablePath, runtimeRoot } : { executablePath });
+    try {
+      await adapter.execute({ action: 'snapshot' }, source === 'command' ? { runtimeRoot } : {});
+    } finally {
+      await adapter.close();
+    }
+    assert.ok(existsSync(sentinel), `${source} runtime root was deleted`);
+  }
+  const owned = new AgentBrowserAdapter({ executablePath });
+  await owned.execute({ action: 'snapshot' });
+  const ownedRoot = owned.sessionInfo.runtimeRoot;
+  assert.ok(existsSync(ownedRoot));
+  await owned.close();
+  assert.equal(existsSync(ownedRoot), false, 'adapter-created runtime root was not cleaned up');
 });
 
 test('screenshot returns Pi image content with mimeType', async () => {

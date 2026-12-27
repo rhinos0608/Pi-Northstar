@@ -194,6 +194,7 @@ export class AgentBrowserAdapter {
   private domainsFrozen = false;
   private _closed = false;
   private _sessionStarted = false;
+  private _ownsRuntimeRoot = false;
   private readonly pageState = new SessionPageStateStore();
   /** Immutable loopback mode, if active. */
   readonly loopbackMode?: AgentBrowserAdapterOptions['loopbackMode'];
@@ -330,9 +331,9 @@ export class AgentBrowserAdapter {
     if (this._closed) return;
     this._closed = true;
     if (this.hasActiveSession()) {
-      await closeSession(this.session, { executablePath: this.executablePath ?? '' });
+      await closeSession(this.session, { executablePath: this.executablePath ?? '', cleanupRuntimeRoot: false });
     }
-    if (this.session.runtimeRoot) {
+    if (this._ownsRuntimeRoot) {
       await cleanupRuntimeRoot(this.session.runtimeRoot);
     }
   }
@@ -407,6 +408,7 @@ export class AgentBrowserAdapter {
     await this.resolveExecutable(options);
     if (!this.session.runtimeRoot) {
       const root = options.runtimeRoot ?? await createRuntimeRoot();
+      this._ownsRuntimeRoot = options.runtimeRoot === undefined;
       this.session = {
         runtimeRoot: root,
         namespace: generateNamespace(),
