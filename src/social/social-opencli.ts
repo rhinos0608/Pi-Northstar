@@ -745,6 +745,14 @@ interface OpenCliBackendPlan extends SocialBackendPlan {
   readonly requestWarnings: string[];
 }
 
+function requireLoggedInRows(rows: PayloadRow[], platform: OpenCliSite, backend: string): void {
+  if (rows.some((row) => row.logged_in === false)) {
+    throw tagBackendFailure(new SocialError('authentication_required', `${platform}: OpenCLI browser is not logged in`, {
+      platform, backend,
+    }), 'session_not_authenticated');
+  }
+}
+
 export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptions = {}): SocialPlatformWorker {
   const run: OpenCliExec = typeof exec === 'function' ? exec : exec.exec ?? defaultExec;
   const env: Record<string, string | undefined> | undefined =
@@ -859,11 +867,7 @@ export function createOpenCliSocialWorker(exec: OpenCliExec | OpenCliWorkerOptio
         throw new SocialError('invalid_request', `platform ${platform} is not handled by the opencli worker`, { platform });
       }
       const rows = parseRows(payload, platform);
-      if (rows.some((row) => row.logged_in === false)) {
-        throw tagBackendFailure(new SocialError('authentication_required', `${platform}: OpenCLI browser is not logged in`, {
-          platform, backend: plan.backend,
-        }), 'session_not_authenticated');
-      }
+      requireLoggedInRows(rows, platform, plan.backend);
       const warnings: string[] = [];
       const outcome = normalizeRowsFor(platform, rows, request, warnings);
       warnings.push(...(plan as OpenCliBackendPlan).requestWarnings);

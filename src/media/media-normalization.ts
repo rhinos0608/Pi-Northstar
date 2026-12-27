@@ -416,76 +416,80 @@ function normalizeTranscriptPayload(
   return entity;
 }
 
-function normalizeYoutube(request: MediaRequest, plan: MediaBackendPlan, payload: unknown): MediaPageV1 {
+function normalizeYoutubeOembed(request: MediaRequest, plan: MediaBackendPlan, payload: unknown): MediaPageV1 {
   const warnings: string[] = [];
-  if (plan.backend === 'youtube-oembed') {
-    const record = (payload ?? {}) as Record<string, unknown>;
-    const data = (record['data'] ?? {}) as Record<string, unknown>;
-    const target = typeof record['target'] === 'string' ? (record['target'] as string) : YOUTUBE_HOME;
-    const videoId = target.startsWith('https://www.youtube.com/watch?') ? (new URL(target).searchParams.get('v') ?? undefined) : undefined;
-    const title = optString(data['title']);
-    if (title === undefined) {
-      throw tagBackendFailure(new SocialError('malformed_upstream', 'youtube-oembed response has no video title', {
-        platform: mediaPlatform('youtube'), backend: plan.backend,
-      }), 'missing_oembed_title');
-    }
-    const author = optString(data['author_name']);
-    const authorUrl = validHttpUrl(optString(data['author_url']));
-    const thumbnail = validHttpUrl(optString(data['thumbnail_url']));
-    const entity: MediaEntityV1 = {
-      version: 1,
-      kind: 'video',
-      id: mediaEntityId('youtube', 'video', videoId ?? target),
-      channel: 'youtube',
-      backend: plan.backend,
-      url: target,
-      ...(title !== undefined ? { title } : {}),
-      ...(author !== undefined ? { author: { name: author, ...(authorUrl !== undefined ? { id: authorUrl } : {}) } } : {}),
-      ...(thumbnail !== undefined ? { thumbnailUrl: thumbnail } : {}),
-    };
-    const check = validateMediaEntity(entity);
-    if (!check.ok) {
-      throw new SocialError('malformed_upstream', `youtube-oembed payload failed validation: ${check.issues.join('; ')}`, {
-        platform: mediaPlatform('youtube'),
-        backend: plan.backend,
-      });
-    }
-    return {
-      entities: [entity],
-      pagination: { supported: false, limit: request.limit, returned: 1, hasMore: false },
-      partial: false,
-      warnings,
-    };
+  const record = (payload ?? {}) as Record<string, unknown>;
+  const data = (record['data'] ?? {}) as Record<string, unknown>;
+  const target = typeof record['target'] === 'string' ? (record['target'] as string) : YOUTUBE_HOME;
+  const videoId = target.startsWith('https://www.youtube.com/watch?') ? (new URL(target).searchParams.get('v') ?? undefined) : undefined;
+  const title = optString(data['title']);
+  if (title === undefined) {
+    throw tagBackendFailure(new SocialError('malformed_upstream', 'youtube-oembed response has no video title', {
+      platform: mediaPlatform('youtube'), backend: plan.backend,
+    }), 'missing_oembed_title');
   }
-  if (plan.backend === YOUTUBE_TRANSCRIPT_BACKEND) {
-    const record = (payload ?? {}) as Record<string, unknown>;
-    const videoId = typeof record['videoId'] === 'string' && (record['videoId'] as string).length > 0 ? (record['videoId'] as string) : 'unknown';
-    const drafts = Array.isArray(record['drafts']) ? (record['drafts'] as TranscriptDraft[]) : [];
-    const segments = boundTranscriptDrafts(drafts, warnings);
-    const language = typeof record['language'] === 'string' ? (record['language'] as string) : undefined;
-    const entity: MediaVideoTranscriptV1 = {
-      version: 1,
-      kind: 'video_transcript',
-      videoId,
-      channel: 'youtube',
+  const author = optString(data['author_name']);
+  const authorUrl = validHttpUrl(optString(data['author_url']));
+  const thumbnail = validHttpUrl(optString(data['thumbnail_url']));
+  const entity: MediaEntityV1 = {
+    version: 1,
+    kind: 'video',
+    id: mediaEntityId('youtube', 'video', videoId ?? target),
+    channel: 'youtube',
+    backend: plan.backend,
+    url: target,
+    ...(title !== undefined ? { title } : {}),
+    ...(author !== undefined ? { author: { name: author, ...(authorUrl !== undefined ? { id: authorUrl } : {}) } } : {}),
+    ...(thumbnail !== undefined ? { thumbnailUrl: thumbnail } : {}),
+  };
+  const check = validateMediaEntity(entity);
+  if (!check.ok) {
+    throw new SocialError('malformed_upstream', `youtube-oembed payload failed validation: ${check.issues.join('; ')}`, {
+      platform: mediaPlatform('youtube'),
       backend: plan.backend,
-      segments,
-      ...(language !== undefined ? { language } : {}),
-    };
-    const check = validateMediaEntity(entity);
-    if (!check.ok) {
-      throw new SocialError('malformed_upstream', `youtube transcript failed validation: ${check.issues.join('; ')}`, {
-        platform: mediaPlatform('youtube'),
-        backend: plan.backend,
-      });
-    }
-    return {
-      entities: [entity],
-      pagination: { supported: false, limit: request.limit, returned: 1, hasMore: false },
-      partial: warnings.length > 0,
-      warnings,
-    };
+    });
   }
+  return {
+    entities: [entity],
+    pagination: { supported: false, limit: request.limit, returned: 1, hasMore: false },
+    partial: false,
+    warnings,
+  };
+}
+
+function normalizeYoutubeTranscript(request: MediaRequest, plan: MediaBackendPlan, payload: unknown): MediaPageV1 {
+  const warnings: string[] = [];
+  const record = (payload ?? {}) as Record<string, unknown>;
+  const videoId = typeof record['videoId'] === 'string' && (record['videoId'] as string).length > 0 ? (record['videoId'] as string) : 'unknown';
+  const drafts = Array.isArray(record['drafts']) ? (record['drafts'] as TranscriptDraft[]) : [];
+  const segments = boundTranscriptDrafts(drafts, warnings);
+  const language = typeof record['language'] === 'string' ? (record['language'] as string) : undefined;
+  const entity: MediaVideoTranscriptV1 = {
+    version: 1,
+    kind: 'video_transcript',
+    videoId,
+    channel: 'youtube',
+    backend: plan.backend,
+    segments,
+    ...(language !== undefined ? { language } : {}),
+  };
+  const check = validateMediaEntity(entity);
+  if (!check.ok) {
+    throw new SocialError('malformed_upstream', `youtube transcript failed validation: ${check.issues.join('; ')}`, {
+      platform: mediaPlatform('youtube'),
+      backend: plan.backend,
+    });
+  }
+  return {
+    entities: [entity],
+    pagination: { supported: false, limit: request.limit, returned: 1, hasMore: false },
+    partial: warnings.length > 0,
+    warnings,
+  };
+}
+
+function normalizeYoutubeDataApi(request: MediaRequest, plan: MediaBackendPlan, payload: unknown): MediaPageV1 {
+  const warnings: string[] = [];
   // youtube-data-api: search/hot/details rows plus pageToken pagination.
   const record = (payload ?? {}) as Record<string, unknown>;
   const items = Array.isArray(record['items']) ? (record['items'] as unknown[]) : [];
@@ -498,6 +502,12 @@ function normalizeYoutube(request: MediaRequest, plan: MediaBackendPlan, payload
     if (entity !== undefined) entities.push(entity);
   }
   return youtubePage(request, plan.backend, entities, warnings, nextPageToken);
+}
+
+function normalizeYoutube(request: MediaRequest, plan: MediaBackendPlan, payload: unknown): MediaPageV1 {
+  if (plan.backend === 'youtube-oembed') return normalizeYoutubeOembed(request, plan, payload);
+  if (plan.backend === YOUTUBE_TRANSCRIPT_BACKEND) return normalizeYoutubeTranscript(request, plan, payload);
+  return normalizeYoutubeDataApi(request, plan, payload);
 }
 
 function normalizeBilibili(request: MediaRequest, plan: MediaBackendPlan, payload: unknown): MediaPageV1 {
