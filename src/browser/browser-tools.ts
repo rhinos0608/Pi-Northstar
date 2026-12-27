@@ -319,68 +319,7 @@ async function agentBrowserRoute(
         return _adapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
       }
 
-      // Reserve the transition synchronously; close/abort invalidate its generation.
-      _transitionBusy = true
-      const disposing = disposeCurrentAdapter()
-      const generation = _adapterGeneration
-      let proxy: LoopbackProxy | null = null
-      let freshAdapter: AgentBrowserAdapter | null = null
-      let published = false
-      let retain = false
-      const checkCurrent = (): void => {
-        if (generation !== _adapterGeneration || options.signal?.aborted) {
-          throw new Error('Loopback transition cancelled')
-        }
-      }
-      const onAbort = (): void => {
-        if (generation === _adapterGeneration) _adapterGeneration++
-      }
-      options.signal?.addEventListener('abort', onAbort, { once: true })
-      try {
-        await disposing
-        checkCurrent()
-        proxy = _routeSeams.createProxy?.(policy) ?? new LoopbackProxy(policy)
-        const proxyUrl = await proxy.start()
-        checkCurrent()
-        const executablePath = await (_routeSeams.resolveExecutable?.(env?.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH))
-        checkCurrent()
-        freshAdapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
-          env,
-          executablePath,
-          loopbackMode: { proxyUrl, origin: policy.origin },
-        })
-        // Publish policy, proxy and adapter together; no caller can observe a partial session.
-        _loopbackProxy = proxy
-        _loopbackPolicy = policy
-        _adapter = freshAdapter
-        published = true
-        const result = await freshAdapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
-        checkCurrent()
-        retain = true
-        return result
-      } catch (err) {
-        return textResult({ ok: false, error: `Loopback transition failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' })
-      } finally {
-        options.signal?.removeEventListener('abort', onAbort)
-        try {
-          if (!retain) {
-            const ownsAdapter = freshAdapter !== null && _adapter === freshAdapter
-            const ownsProxy = proxy !== null && _loopbackProxy === proxy
-            if (ownsAdapter) {
-              _adapter = null
-              _loopbackPolicy = null
-            }
-            if (ownsProxy) _loopbackProxy = null
-            try {
-              if (freshAdapter && (!published || ownsAdapter)) await freshAdapter.close()
-            } finally {
-              if (proxy && (!published || ownsProxy)) await proxy.close()
-            }
-          }
-        } finally {
-          _transitionBusy = false
-        }
-      }
+      return enterLoopbackSession(policy, args, env, options.signal)
     }
   }
 
@@ -401,6 +340,83 @@ async function agentBrowserRoute(
     return adapterOrResult.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
   }
   return adapterOrResult
+}
+
+async function enterLoopbackSession(
+  policy: LoopbackDebugPolicy,
+  args: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+): Promise<BackendCallResult> {
+  // Reserve before the first await; close/abort invalidate this generation.
+  _transitionBusy = true
+  const disposing = disposeCurrentAdapter()
+  const generation = _adapterGeneration
+  let proxy: LoopbackProxy | null = null
+  let freshAdapter: AgentBrowserAdapter | null = null
+  let published = false
+  let retain = false
+  const checkCurrent = (): void => {
+    if (generation !== _adapterGeneration || signal?.aborted) {
+      throw new Error('Loopback transition cancelled')
+    }
+  }
+  const onAbort = (): void => {
+    if (generation === _adapterGeneration) _adapterGeneration++
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    await disposing
+    checkCurrent()
+    proxy = _routeSeams.createProxy?.(policy) ?? new LoopbackProxy(policy)
+    const proxyUrl = await proxy.start()
+    checkCurrent()
+    const executablePath = await (_routeSeams.resolveExecutable?.(env.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(env.BROWSER_EXECUTABLE_PATH))
+    checkCurrent()
+    freshAdapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
+      env,
+      executablePath,
+      loopbackMode: { proxyUrl, origin: policy.origin },
+    })
+    // Publish policy, proxy and adapter together; no caller can observe a partial session.
+    _loopbackProxy = proxy
+    _loopbackPolicy = policy
+    _adapter = freshAdapter
+    published = true
+    const result = await freshAdapter.execute(args, { env, ...(signal ? { signal } : {}) })
+    checkCurrent()
+    retain = true
+    return result
+  } catch (err) {
+    return textResult({ ok: false, error: `Loopback transition failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' })
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    try {
+      if (!retain) await discardLoopbackTransition(freshAdapter, proxy, published)
+    } finally {
+      _transitionBusy = false
+    }
+  }
+}
+
+/** Release only resources still owned by this transition; a later close may have taken them. */
+async function discardLoopbackTransition(
+  adapter: AgentBrowserAdapter | null,
+  proxy: LoopbackProxy | null,
+  published: boolean,
+): Promise<void> {
+  const ownsAdapter = adapter !== null && _adapter === adapter
+  const ownsProxy = proxy !== null && _loopbackProxy === proxy
+  if (ownsAdapter) {
+    _adapter = null
+    _loopbackPolicy = null
+  }
+  if (ownsProxy) _loopbackProxy = null
+  try {
+    if (adapter && (!published || ownsAdapter)) await adapter.close()
+  } finally {
+    if (proxy && (!published || ownsProxy)) await proxy.close()
+  }
 }
 
 /** Narrowing guard for the adapter/result union returned by getAdapter. */
