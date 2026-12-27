@@ -8,6 +8,7 @@ import { backendAttemptsForError, safeAttemptCode, safeAttemptCodeValue, type Ba
 import { safeBackendFailureReasonValue } from './core/backend-failure-reason.js';
 
 export const REACH_CHECK_TTL_MS = 15 * 60_000;
+export const REACH_RATE_LIMIT_COOLDOWN_MS = 60_000;
 const CHECK_TIMEOUT_MS = 20_000;
 const PROBE_VERSION = 1;
 
@@ -29,6 +30,7 @@ type Probe = Readonly<{
 // arbitrary user targets are deliberately not probed.
 const PROBES: readonly Probe[] = [
   { channel: 'v2ex', action: 'get_trending', tool: 'social', selectors: {} },
+  { channel: 'v2ex', action: 'get_profile', tool: 'social', selectors: { user: 'Livid' } },
   { channel: 'v2ex', action: 'get_community', tool: 'social', selectors: { community: 'programmer' } },
   { channel: 'v2ex', action: 'get_community_posts', tool: 'social', selectors: { community: 'programmer' } },
   { channel: 'v2ex', action: 'get_notifications', tool: 'social', selectors: {}, privateRead: true, allowEmpty: true },
@@ -85,6 +87,8 @@ export interface ReachObservation {
   readonly action: string;
   readonly checkedAt: number;
   readonly expiresAt: number;
+  /** Fixed local backoff after a typed upstream rate limit, not a provider Retry-After. */
+  readonly cooldownUntil?: number;
   readonly status: ReachHealthState;
   readonly backend?: string;
   readonly code?: ReachHealthCode;
@@ -208,24 +212,39 @@ export class ReachHealthMonitor {
     const key = `${probe.channel}:${probe.action}`;
     if (this.running.has(key)) throw new ReachCheckError('This action already has a live check in progress.');
     signal?.throwIfAborted();
+    const startFingerprint = this.fingerprint(probe, env);
+    const previous = this.entries.get(key);
+    const same = previous?.fingerprint === startFingerprint ? previous : undefined;
+    if (same?.observation.cooldownUntil !== undefined && this.now() < same.observation.cooldownUntil) {
+      throw new ReachCheckError(`Rate-limited check cooldown until ${same.observation.cooldownUntil} (epoch ms); no request sent.`);
+    }
     this.running.add(key);
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    // Race the deadline even when an adapter fails to honor its AbortSignal.
+    // Keep the action occupied until the underlying operation actually settles,
+    // preventing a second dispatch while the first may still be in flight.
+    const operation = Promise.resolve()
+      .then(() => {
+        combined.throwIfAborted();
+        return this.run(probe.tool, { platform: probe.channel, action: probe.action, ...probe.selectors, limit: 1 }, env, combined);
+      })
+      .then(output => classifyResult(probe, output))
+      .catch(error => classifyError(probe, error))
+      .finally(() => { this.running.delete(key); });
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<undefined>(resolve => {
+      onAbort = () => resolve(undefined);
+      if (combined.aborted) onAbort();
+      else combined.addEventListener('abort', onAbort, { once: true });
+    });
     try {
-      const startFingerprint = this.fingerprint(probe, env);
-      const timeout = AbortSignal.timeout(this.timeoutMs);
-      const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      let outcome: Outcome;
-      try {
-        const output = await this.run(probe.tool, { platform: probe.channel, action: probe.action, ...probe.selectors, limit: 1 }, env, combined);
-        outcome = classifyResult(probe, output);
-      } catch (error) {
-        outcome = classifyError(probe, error);
-      }
+      let outcome = await Promise.race([operation, aborted]);
       // User cancellation is never a provider failure or health observation.
       if (signal?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
       if (timeout.aborted) outcome = { status: 'failed', code: 'timeout' };
+      if (outcome === undefined) throw new ReachCheckError('Reach check interrupted; prior observation unchanged.');
       if (startFingerprint !== this.fingerprint(probe, env)) throw new ReachCheckError('Reach check configuration changed in flight; observation discarded.');
-      const previous = this.entries.get(key);
-      const same = previous?.fingerprint === startFingerprint ? previous : undefined;
       const priorWorking = same?.lastWorking;
       const working = outcome.status === 'healthy' || outcome.status === 'degraded';
       const checkedAt = this.now();
@@ -236,14 +255,16 @@ export class ReachHealthMonitor {
       const lastWorking = outcome.status === 'healthy' || (working && priorWorking?.status !== 'healthy')
         ? { at: checkedAt, status: outcome.status as 'healthy' | 'degraded' }
         : priorWorking;
+      const rateLimited = outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited');
       const observation: ReachObservation = {
         channel: probe.channel, action: probe.action, checkedAt, expiresAt: checkedAt + REACH_CHECK_TTL_MS,
-        ...outcome, regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
+        ...outcome, ...(rateLimited ? { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS } : {}),
+        regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
       };
       this.entries.set(key, { fingerprint: startFingerprint, observation, ...(lastWorking ? { lastWorking } : {}) });
       return this.snapshot(probe, env);
     } finally {
-      this.running.delete(key);
+      if (onAbort) combined.removeEventListener('abort', onAbort);
     }
   }
 }
