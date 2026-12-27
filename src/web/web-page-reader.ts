@@ -173,16 +173,29 @@ class ContentLoginWallError extends Error {
   }
 }
 
-/** Require both a sign-in page title and a password form, not incidental prose. */
-function rejectExplicitLoginWall(html: string, title: string): void {
-  if (/^(?:sign in|log in|login)$/i.test(title.trim()) &&
-      /<form\b/i.test(html) && /<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(html)) {
-    throw new ContentLoginWallError();
+interface LoginScreenPage {
+  title: string;
+  html: string;
+}
+
+function hasPasswordForm(html: string): boolean {
+  for (const form of html.matchAll(/<form\b[^>]*>([\s\S]*?)(?:<\/form\s*>|$)/gi)) {
+    if (/<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(form[1] ?? '')) return true;
   }
+  return false;
+}
+
+/** Require both a sign-in page title and a password input inside a form. */
+function rejectExplicitLoginWall(page: LoginScreenPage): void {
+  const evidence = {
+    loginTitle: /^(?:sign in|log in|login)$/i.test(page.title.trim()),
+    passwordForm: hasPasswordForm(page.html),
+  };
+  if (evidence.loginTitle && evidence.passwordForm) throw new ContentLoginWallError();
 }
 
 export function finalizeNativePage(input: { url: string; title: string; html: string; links?: string[] | undefined }): ReadablePage {
-  rejectExplicitLoginWall(input.html, input.title);
+  rejectExplicitLoginWall(input);
   const stripped = stripHtml(input.html);
   let content = stripped;
   let title = input.title;
@@ -239,7 +252,7 @@ async function fetchAuthenticatedPage(
 async function fetchTestPage(url: string, fetchPageText: NonNullable<FetchPageRuntime['fetchPageText']>, signal?: AbortSignal): Promise<ReadablePage> {
   const html = await fetchPageText(url, signal);
   const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
-  rejectExplicitLoginWall(html, title);
+  rejectExplicitLoginWall({ html, title });
   return { url, title, content: stripHtml(html), rawHtml: html };
 }
 
@@ -301,7 +314,7 @@ export async function fetchReadablePage(
       // (including embedded credentials) in its error text.
       const bridgeFinalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
       const bridgeTitle = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
-      rejectExplicitLoginWall(result.content, bridgeTitle);
+      rejectExplicitLoginWall({ html: result.content, title: bridgeTitle });
       if (stripHtml(result.content).trim()) {
         const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
         return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
@@ -336,7 +349,7 @@ export async function fetchReadablePage(
     const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
     plainHtml = html;
     plainTitle = title;
-    rejectExplicitLoginWall(html, title);
+    rejectExplicitLoginWall({ html, title });
     if (stripHtml(html).trim()) return finalizeNativePage({ url, title, html });
     // Empty/unusable content: eligible for Analyze fallback (no primary error).
   } catch (error) {
