@@ -213,6 +213,47 @@ export function finalizeNativePage(input: { url: string; title: string; html: st
   };
 }
 
+async function fetchAuthenticatedPage(
+  url: string,
+  auth: NonNullable<FetchPageRuntime['authFetch']>,
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+  lookup?: DnsLookup,
+): Promise<ReadablePage> {
+  const { profile, cachePolicy } = auth;
+  const page = await fetchAuthenticatedReadablePage(url, profile, {
+    env,
+    ...(signal !== undefined ? { signal } : {}),
+    ...(lookup !== undefined ? { lookup } : {}),
+  });
+  return {
+    url: page.url,
+    title: page.title,
+    content: page.content,
+    authenticated: { profile: profile.name, cachePolicy },
+    ...(page.declaredLinks !== undefined ? { declaredLinks: page.declaredLinks } : {}),
+    ...(page.extraction !== undefined ? { extraction: page.extraction } : {}),
+  };
+}
+
+async function fetchTestPage(url: string, fetchPageText: NonNullable<FetchPageRuntime['fetchPageText']>, signal?: AbortSignal): Promise<ReadablePage> {
+  const html = await fetchPageText(url, signal);
+  const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
+  rejectExplicitLoginWall(html, title);
+  return { url, title, content: stripHtml(html), rawHtml: html };
+}
+
+async function admittedBridgeUrl(resultUrl: unknown, url: string, signal?: AbortSignal, lookup?: DnsLookup): Promise<string> {
+  let finalUrl: string;
+  try {
+    finalUrl = typeof resultUrl === 'string' && resultUrl.trim() ? validateHttpUrl(resultUrl) : url;
+  } catch {
+    throw new Error('Scrapling bridge returned blocked URL');
+  }
+  await resolvePublicHostname(new URL(finalUrl).hostname, signal, lookup);
+  return finalUrl;
+}
+
 export async function fetchReadablePage(
   rawUrl: string,
   signal?: AbortSignal,
@@ -224,30 +265,13 @@ export async function fetchReadablePage(
   // Auth seam first: an authenticated fetch skips the fetchPageText test
   // seam, the bridge, Diffbot, and external fetch entirely.
   if (runtime?.authFetch) {
-    const { profile, cachePolicy } = runtime.authFetch;
-    const page = await fetchAuthenticatedReadablePage(trimmed, profile, {
-      env: runtime.env ?? process.env,
-      ...(signal !== undefined ? { signal } : {}),
-      ...(lookup !== undefined ? { lookup } : {}),
-    });
-    return {
-      url: page.url,
-      title: page.title,
-      content: page.content,
-      authenticated: { profile: profile.name, cachePolicy },
-      ...(page.declaredLinks !== undefined ? { declaredLinks: page.declaredLinks } : {}),
-      ...(page.extraction !== undefined ? { extraction: page.extraction } : {}),
-    };
+    return fetchAuthenticatedPage(trimmed, runtime.authFetch, runtime.env ?? process.env, signal, lookup);
   }
   // Test seam: serve HTML without SSRF validation or network. Production
   // never sets fetchPageText, so every real fetch still validates below.
   // The seam also skips Diffbot fallback so tests stay deterministic.
   if (runtime?.fetchPageText) {
-    const html = await runtime.fetchPageText(trimmed, signal);
-
-    const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
-    rejectExplicitLoginWall(html, title);
-    return { url: trimmed, title, content: stripHtml(html), rawHtml: html };
+    return fetchTestPage(trimmed, runtime.fetchPageText, signal);
   }
   const url = validateHttpUrl(rawUrl);
   // DNS preflight: reject hostnames resolving to private/reserved IPs (matches browser path)
@@ -275,13 +299,7 @@ export async function fetchReadablePage(
       // A missing bridge URL falls back to the already-validated request URL.
       // Rejections use a fixed boundary message: the validator echoes the URL
       // (including embedded credentials) in its error text.
-      let bridgeFinalUrl: string;
-      try {
-        bridgeFinalUrl = typeof result.url === 'string' && result.url.trim() ? validateHttpUrl(result.url) : url;
-      } catch {
-        throw new Error('Scrapling bridge returned blocked URL');
-      }
-      await resolvePublicHostname(new URL(bridgeFinalUrl).hostname, signal, lookup);
+      const bridgeFinalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
       const bridgeTitle = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
       rejectExplicitLoginWall(result.content, bridgeTitle);
       if (stripHtml(result.content).trim()) {

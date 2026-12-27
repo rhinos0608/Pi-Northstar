@@ -206,6 +206,60 @@ export class ReachHealthMonitor {
     return { channel, action, freshness: 'fresh', observation };
   }
 
+  private runOperation(probe: Probe, env: Env, signal: AbortSignal, key: string): Promise<Outcome> {
+    // Release single-flight only when the adapter actually settles, even if
+    // the caller has already returned after a deadline or cancellation.
+    return Promise.resolve()
+      .then(() => {
+        signal.throwIfAborted();
+        return this.run(probe.tool, { platform: probe.channel, action: probe.action, ...probe.selectors, limit: 1 }, env, signal);
+      })
+      .then(output => classifyResult(probe, output))
+      .catch(error => classifyError(probe, error))
+      .finally(() => { this.running.delete(key); });
+  }
+
+  private async awaitOutcome(operation: Promise<Outcome>, combined: AbortSignal, caller: AbortSignal | undefined, timeout: AbortSignal): Promise<Outcome> {
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<undefined>(resolve => {
+      onAbort = () => resolve(undefined);
+      if (combined.aborted) onAbort();
+      else combined.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      let outcome = await Promise.race([operation, aborted]);
+      // Caller cancellation takes precedence over a simultaneous deadline or result.
+      if (caller?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
+      if (timeout.aborted) outcome = { status: 'failed', code: 'timeout' };
+      if (outcome === undefined) throw new ReachCheckError('Reach check interrupted; prior observation unchanged.');
+      return outcome;
+    } finally {
+      if (onAbort) combined.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private recordObservation(probe: Probe, env: Env, key: string, startFingerprint: string, same: CheckEntry | undefined, outcome: Outcome): ReachCheckSnapshot {
+    if (startFingerprint !== this.fingerprint(probe, env)) throw new ReachCheckError('Reach check configuration changed in flight; observation discarded.');
+    const priorWorking = same?.lastWorking;
+    const working = outcome.status === 'healthy' || outcome.status === 'degraded';
+    const checkedAt = this.now();
+    const regression = priorWorking !== undefined && (outcome.status === 'failed' || (outcome.status === 'degraded' && priorWorking.status === 'healthy'));
+    const recovered = outcome.status === 'healthy' && same?.observation.regression === true;
+    // Preserve a previous healthy baseline across degraded/failure checks so
+    // repeated regressions do not silently erase the evidence.
+    const lastWorking = outcome.status === 'healthy' || (working && priorWorking?.status !== 'healthy')
+      ? { at: checkedAt, status: outcome.status as 'healthy' | 'degraded' }
+      : priorWorking;
+    const rateLimited = outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited');
+    const observation: ReachObservation = {
+      channel: probe.channel, action: probe.action, checkedAt, expiresAt: checkedAt + REACH_CHECK_TTL_MS,
+      ...outcome, ...(rateLimited ? { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS } : {}),
+      regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
+    };
+    this.entries.set(key, { fingerprint: startFingerprint, observation, ...(lastWorking ? { lastWorking } : {}) });
+    return this.snapshot(probe, env);
+  }
+
   async check(request: ReachCheckRequest, env: Env, signal?: AbortSignal): Promise<ReachCheckSnapshot> {
     const probe = fixture(request.channel, request.action);
     if (!probe || Boolean(probe.privateRead) !== Boolean(request.authenticated)) throw new ReachCheckError('Unsupported or unconfirmed live check.');
@@ -222,50 +276,13 @@ export class ReachHealthMonitor {
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     // Race the deadline even when an adapter fails to honor its AbortSignal.
-    // Keep the action occupied until the underlying operation actually settles,
-    // preventing a second dispatch while the first may still be in flight.
-    const operation = Promise.resolve()
-      .then(() => {
-        combined.throwIfAborted();
-        return this.run(probe.tool, { platform: probe.channel, action: probe.action, ...probe.selectors, limit: 1 }, env, combined);
-      })
-      .then(output => classifyResult(probe, output))
-      .catch(error => classifyError(probe, error))
-      .finally(() => { this.running.delete(key); });
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<undefined>(resolve => {
-      onAbort = () => resolve(undefined);
-      if (combined.aborted) onAbort();
-      else combined.addEventListener('abort', onAbort, { once: true });
-    });
-    try {
-      let outcome = await Promise.race([operation, aborted]);
-      // User cancellation is never a provider failure or health observation.
-      if (signal?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
-      if (timeout.aborted) outcome = { status: 'failed', code: 'timeout' };
-      if (outcome === undefined) throw new ReachCheckError('Reach check interrupted; prior observation unchanged.');
-      if (startFingerprint !== this.fingerprint(probe, env)) throw new ReachCheckError('Reach check configuration changed in flight; observation discarded.');
-      const priorWorking = same?.lastWorking;
-      const working = outcome.status === 'healthy' || outcome.status === 'degraded';
-      const checkedAt = this.now();
-      const regression = priorWorking !== undefined && (outcome.status === 'failed' || (outcome.status === 'degraded' && priorWorking.status === 'healthy'));
-      const recovered = outcome.status === 'healthy' && same?.observation.regression === true;
-      // Preserve a previous healthy baseline across degraded/failure checks so
-      // repeated regressions do not silently erase the evidence.
-      const lastWorking = outcome.status === 'healthy' || (working && priorWorking?.status !== 'healthy')
-        ? { at: checkedAt, status: outcome.status as 'healthy' | 'degraded' }
-        : priorWorking;
-      const rateLimited = outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited');
-      const observation: ReachObservation = {
-        channel: probe.channel, action: probe.action, checkedAt, expiresAt: checkedAt + REACH_CHECK_TTL_MS,
-        ...outcome, ...(rateLimited ? { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS } : {}),
-        regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
-      };
-      this.entries.set(key, { fingerprint: startFingerprint, observation, ...(lastWorking ? { lastWorking } : {}) });
-      return this.snapshot(probe, env);
-    } finally {
-      if (onAbort) combined.removeEventListener('abort', onAbort);
-    }
+    const operation = this.runOperation(probe, env, combined, key);
+    const outcome = await this.awaitOutcome(operation, combined, signal, timeout);
+    // The helper's resolved promise adds a microtask before recording; recheck
+    // precedence so an abort in that gap cannot become a health observation.
+    if (signal?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
+    return this.recordObservation(probe, env, key, startFingerprint, same,
+      timeout.aborted ? { status: 'failed', code: 'timeout' } : outcome);
   }
 }
 
