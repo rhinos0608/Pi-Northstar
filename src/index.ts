@@ -294,6 +294,8 @@ async function runLedgeredSearch({
         const error = isRecord(command.error) ? command.error : undefined;
         ledger.completeFailure(key, ledgerFailureFromCommandError(error));
       }
+    } else if (isRecord(command) && (command.outcome === 'partial' || command.outcome === 'degraded')) {
+      ledger.completeIncomplete(key, result);
     } else {
       ledger.completeSuccess(key, result);
     }
