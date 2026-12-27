@@ -5,6 +5,19 @@ description: Canonical CLI contract for video search, trending, details, transcr
 
 # Media domain
 
+Successful media results include `details.backendAttempts`, a bounded ordered
+diagnostic list of registry-admitted backend attempts. The `execute` or
+`normalize` stage and typed failure code explain why a fallback was selected
+without exposing raw exception text, request content, credentials, or URLs.
+This is observation only: it never changes eligibility, authority, or
+retryable-only fallback policy. Cancellation and terminal errors still stop.
+
+For programmatic integrations, `backendAttemptsForError(error)` returns the
+same safe history on a dispatched failure or cancellation, with
+`terminal_failure` or `cancelled` for the stopping attempt where applicable.
+The original error identity and serialization are unchanged; an error before
+any dispatch has no attempts.
+
 ## Commands
 
 ```text

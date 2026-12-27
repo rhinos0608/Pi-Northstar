@@ -5,6 +5,20 @@ description: Canonical CLI contract for platform discussion search and reads.
 
 # Social domain
 
+Successful social results include `details.backendAttempts`, a bounded ordered
+diagnostic list of registry-admitted backend attempts. Each entry names the
+backend, `execute` or `normalize` stage, and `success` or
+`retryable_failure` outcome; failures carry a typed code. This explains a
+fallback without exposing raw upstream errors, requests, cookies, or secrets.
+It does not grant or alter backend eligibility, authentication, or fallback
+policy. Terminal errors and cancellation still stop dispatch.
+
+For programmatic integrations, `backendAttemptsForError(error)` returns the
+same safe history on a dispatched failure or cancellation, with
+`terminal_failure` or `cancelled` for the stopping attempt where applicable.
+The original error identity and serialization are unchanged; an error before
+any dispatch has no attempts.
+
 ## Commands
 
 ```text
