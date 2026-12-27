@@ -274,18 +274,20 @@ type SearchSettlement =
 
 function returnedSearchSettlement(result: AgentToolResult<unknown>, signal: AbortSignal | undefined): SearchSettlement {
   const details = isRecord(result.details) ? result.details : undefined;
-  const command = isRecord(details?.details) ? details.details.northstarCommand : details?.northstarCommand;
-  if (isRecord(command)) {
-    if (command.outcome === 'failed' || command.outcome === 'cancelled') {
-      if (command.outcome === 'cancelled' || signal?.aborted) return { kind: 'cancel' };
-      const error = isRecord(command.error) ? command.error : undefined;
-      return { kind: 'failure', info: ledgerFailureFromCommandError(error) };
-    }
-    if (command.outcome === 'partial' || command.outcome === 'degraded') {
+  const candidate = isRecord(details?.details) ? details.details.northstarCommand : details?.northstarCommand;
+  const command = isRecord(candidate) ? candidate : undefined;
+  switch (command?.outcome) {
+    case 'cancelled':
+      return { kind: 'cancel' };
+    case 'failed':
+      if (signal?.aborted) return { kind: 'cancel' };
+      return { kind: 'failure', info: ledgerFailureFromCommandError(isRecord(command.error) ? command.error : undefined) };
+    case 'partial':
+    case 'degraded':
       return { kind: 'incomplete', result };
-    }
+    default:
+      return { kind: 'success', result };
   }
-  return { kind: 'success', result };
 }
 
 function thrownSearchSettlement(error: unknown, signal: AbortSignal | undefined): SearchSettlement {
