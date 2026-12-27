@@ -285,18 +285,18 @@ test('reach_setup install returns descriptor', async () => {
   assert.match(JSON.stringify(result.details), /Installation disabled/);
 });
 
-test('reach_status redacts warning output from external backend probes', { skip: requiresPosixSpawn }, async () => {
+test('reach_status never returns raw warning output from external backend probes', { skip: requiresPosixSpawn }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-extension-search-opencli-'));
   const opencliPath = join(dir, 'opencli');
 
   try {
-    await writeFile(opencliPath, '#!/bin/sh\necho "GITHUB_TOKEN=ghp_reach_status_secret" >&2\nexit 1\n');
+    await writeFile(opencliPath, '#!/bin/sh\necho "GITHUB_TOKEN=ghp_reach_status_secret arbitrary-secret-without-label" >&2\nexit 1\n');
     await chmod(opencliPath, 0o700);
 
     const result = await callNativeTool('reach_status', { family: 'social' }, { env: { PATH: dir } });
     const text = JSON.stringify(result.details);
-    assert.match(text, /GITHUB_TOKEN=\*\*\*/);
-    assert.doesNotMatch(text, /ghp_reach_status_secret/);
+    assert.match(text, /CLI probe failed/);
+    assert.doesNotMatch(text, /ghp_reach_status_secret|arbitrary-secret-without-label/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -33,7 +33,7 @@ interface ChannelDefinition {
   family: 'social' | 'media' | 'web' | 'dev' | 'research' | 'browser';
   description: string;
   tier: 0 | 1 | 2;
-  backends: Array<{ name: string; type: 'native' | 'external'; command?: string; probeArgs?: readonly string[]; setup?: string }>;
+  backends: Array<{ name: string; type: 'native' | 'external' | 'fallback'; command?: string; probeArgs?: readonly string[]; setup?: string }>;
 }
 
 const MAX_OUTPUT_CHARS = 1_000_000;
@@ -54,7 +54,7 @@ const channels: ChannelDefinition[] = CHANNEL_CAPABILITIES
     tier: cap.tier,
     backends: cap.backends.map((backend) => ({
       name: backend.id,
-      type: (backend.mode === 'external' ? 'external' : 'native') as 'external' | 'native',
+      type: backend.mode,
       ...(backend.probe ? { command: backend.probe.command, probeArgs: backend.probe.args } : {}),
     })),
   }));
@@ -104,6 +104,10 @@ async function reachStatus(args: Record<string, unknown>, options: ReachToolOpti
     const auth = authForChannel(name, env);
     return {
       ...r,
+      // Status performs no action request, so even an eligible backend is
+      // never live-verified by this result.
+      liveVerification: 'not_checked',
+      eligibility: r.eligibility ?? (r.status === 'error' ? 'unknown' : 'unavailable'),
       // Canonical action vocabulary from the registry (aliases excluded).
       actions: canonicalActionsFor(name),
       ...(action ? { requestedAction: action } : {}),
@@ -142,48 +146,57 @@ async function inspectChannel(channel: ChannelDefinition, options: ReachToolOpti
     if (canonicalAction && !canonicalActionsFor(channel.name).includes(canonicalAction)) {
       return { ...channel, status: 'off', active_backend: null, message: `Action "${requestedAction}" is not a supported ${channel.name} action` };
     }
-    // Reddit/YouTube native HTTP backends are credential-gated and handled by
-    // their own checks below; exclude them from the generic native shortcut so
-    // unconfigured native channels are never falsely marked usable.
-    const native = channel.name === 'reddit' || channel.name === 'youtube'
-      ? undefined
-      : channel.backends.find((backend) => backend.type === 'native');
-    if (native) {
-      if (canonicalAction && !backendSupportsAction(channel.name, native.name, canonicalAction)) {
-        return { ...channel, status: 'off', active_backend: null, message: `No ${channel.name} backend supports action "${requestedAction}"` };
+    // Select among *all* action-capable native backends, not the first native
+    // listed for the channel. V2EX notifications, for example, exist only on
+    // its PAT-gated API 2.0 backend. Status is an offline eligibility check,
+    // never a live authenticated request or evidence that an action succeeded.
+    if (channel.name !== 'reddit' && channel.name !== 'youtube') {
+      const natives = channel.backends.filter((backend) =>
+        backend.type === 'native' && (!canonicalAction || backendSupportsAction(channel.name, backend.name, canonicalAction)));
+      const eligible = natives.find((backend) => backendAuthSatisfied(channel.name, backend.name, env));
+      if (eligible) {
+        const backends = await describeChannelBackends(channel, [], options, canonicalAction);
+        return { ...channel, status: 'ok', eligibility: 'eligible', liveVerification: 'not_checked',
+          active_backend: eligible.name, message: 'Eligible from local configuration; live action not checked.', backends };
       }
-      return { ...channel, status: 'ok', active_backend: native.name };
+      if (natives.length > 0 && !channel.backends.some((backend) =>
+        backend.type === 'external' && (!canonicalAction || backendSupportsAction(channel.name, backend.name, canonicalAction)))) {
+        const backends = await describeChannelBackends(channel, [], options, canonicalAction);
+        return { ...channel, status: 'off', eligibility: 'authentication_required', liveVerification: 'not_checked',
+          active_backend: null, message: `Authentication required for ${channel.name} action "${requestedAction ?? 'any'}"`, backends };
+      }
     }
 
     // Native HTTP backends need no CLI probe: report usable when credentials exist.
     if (channel.name === 'reddit') {
       const nativeBackend = redditNativeBackend(env);
       if (nativeBackend && (!canonicalAction || backendSupportsAction('reddit', nativeBackend, canonicalAction))) {
-        return { ...channel, status: 'ok', active_backend: nativeBackend };
+        return { ...channel, status: 'ok', eligibility: 'eligible', active_backend: nativeBackend, backends: await describeChannelBackends(channel, [], options, canonicalAction), message: 'Eligible from local configuration; live action not checked.' };
       }
     }
     if (channel.name === 'youtube') {
+      const backends = await describeChannelBackends(channel, [], options, canonicalAction);
       // Transcript is served keylessly by the unofficial youtube-transcript
       // adapter (executeMedia plans it regardless of API key), so status must
       // report it as available/degraded instead of unavailable.
       if (canonicalAction === 'transcript' && backendSupportsAction('youtube', 'youtube-transcript', 'transcript')) {
-        return { ...channel, status: 'warn', active_backend: 'youtube-transcript', message: 'Transcript via keyless unofficial youtube-transcript adapter (degraded, may break without notice).' };
+        return { ...channel, status: 'warn', eligibility: 'eligible', backends, active_backend: 'youtube-transcript', message: 'Transcript via keyless unofficial youtube-transcript adapter (degraded, may break without notice).' };
       }
       const key = typeof env.YOUTUBE_API_KEY === 'string' ? env.YOUTUBE_API_KEY.trim() : '';
       if (key && (!canonicalAction || backendSupportsAction('youtube', 'youtube-data-api', canonicalAction))) {
-        return { ...channel, status: 'ok', active_backend: 'youtube-data-api' };
+        return { ...channel, status: 'ok', eligibility: 'eligible', backends, active_backend: 'youtube-data-api' };
       }
       if (key) {
-        return { ...channel, status: 'off', active_backend: null, message: `No youtube backend supports action "${requestedAction}"` };
+        return { ...channel, status: 'off', backends, active_backend: null, message: `No youtube backend supports action "${requestedAction}"` };
       }
       // Keyless: the keyless oEmbed endpoint provides limited `details` only.
       // yt-dlp is frames-only for fetch-time YouTube keyframes (anonymous,
       // fixed argv, PI_VISION_FETCH_VIDEO_FRAMES=1 plus a vision tier): never
       // probed or reported here, never used for search/details/hot/transcript.
       if (canonicalAction && canonicalAction !== 'details') {
-        return { ...channel, status: 'off', active_backend: null, message: `Keyless youtube cannot serve action "${requestedAction}"; only details via oEmbed. Set YOUTUBE_API_KEY for search, details, and hot via the official Data API.` };
+        return { ...channel, status: 'off', eligibility: 'authentication_required', backends, active_backend: null, message: `Keyless youtube cannot serve action "${requestedAction}"; only details via oEmbed. Set YOUTUBE_API_KEY for search, details, and hot via the official Data API.` };
       }
-      return { ...channel, status: 'warn', active_backend: 'youtube-oembed', message: 'Keyless partial: video details via oEmbed (limited fields). Set YOUTUBE_API_KEY for search, details, and hot via the official Data API.' };
+      return { ...channel, status: 'warn', eligibility: 'eligible', backends, active_backend: 'youtube-oembed', message: 'Keyless partial: video details via oEmbed (limited fields). Set YOUTUBE_API_KEY for search, details, and hot via the official Data API.' };
     }
 
     // Probe external candidates only (native entries describe HTTP backends
@@ -195,14 +208,21 @@ async function inspectChannel(channel: ChannelDefinition, options: ReachToolOpti
     const warnings: Array<{ backend: string; message: string }> = [];
     const availability = await describeChannelBackends(channel, candidates, options, canonicalAction);
     for (const candidate of candidates) {
-      const probe = await runCommand(candidate.command ?? '', [...(candidate.probeArgs ?? ['--help'])], options, 8_000);
-      if (probe.code === 0) return { ...channel, status: 'ok', active_backend: candidate.name, backends: availability };
-      if (probe.code !== 127) warnings.push({ backend: candidate.name, message: tail(sanitizeExternalOutput(probe.stderr || probe.stdout)) });
+      const probe = availability.find((row) => row.backend === candidate.name);
+      if (probe?.responding === true) return { ...channel, status: 'warn', eligibility: 'unknown', liveVerification: 'not_checked',
+        active_backend: candidate.name, message: 'CLI probe passed; authenticated session and requested action not verified.', backends: availability };
+      if (probe?.installed === true) warnings.push({ backend: candidate.name, message: 'CLI probe failed; requested action not verified.' });
     }
-    if (warnings[0]) return { ...channel, status: 'warn', active_backend: warnings[0].backend, message: warnings[0].message, backends: availability };
+    // Arctic Shift is an archive, not live Reddit; the status request has
+    // no selectors and cannot decide whether the archive can serve them.
+    if (channel.name === 'reddit' && (!canonicalAction || backendSupportsAction('reddit', 'arctic-shift', canonicalAction))) {
+      return { ...channel, status: 'warn', eligibility: 'unknown', active_backend: null, backends: availability,
+        candidate_backend: 'arctic-shift', message: 'Degraded archive candidate; eligibility depends on request selectors. Live Reddit action not checked.' };
+    }
+    if (warnings[0]) return { ...channel, status: 'warn', eligibility: 'unknown', active_backend: warnings[0].backend, message: warnings[0].message, backends: availability };
     return { ...channel, status: 'off', active_backend: null, message: setupMessage(channel), backends: availability };
-  } catch (error) {
-    return { ...channel, status: 'error', active_backend: null, message: error instanceof Error ? error.message : String(error) };
+  } catch {
+    return { ...channel, status: 'error', active_backend: null, message: 'Local status inspection failed.' };
   }
 }
 
@@ -214,10 +234,9 @@ async function social(args: Record<string, unknown>, options: ReachToolOptions):
 }
 
 
-/** Registry-derived backend availability for reach_status. Distinguishes
- *  installed/responding (external probe), authenticated (env/cookie session),
- *  and action-verified (registry declares the canonical action) where the
- *  current probes support it. Native HTTP backends need no CLI probe. */
+/** Registry-derived backend availability for reach_status. A declared action
+ *  and a responding CLI are not proof that an action actually succeeded.
+ *  Native HTTP backends need no CLI probe. */
 async function describeChannelBackends(channel: ChannelDefinition, candidates: ChannelDefinition['backends'], options: ReachToolOptions, canonicalAction?: string): Promise<Array<Record<string, unknown>>> {
   const env = options.env ?? process.env;
   const rows: Array<Record<string, unknown>> = [];
@@ -226,16 +245,16 @@ async function describeChannelBackends(channel: ChannelDefinition, candidates: C
     const supportsAction = !canonicalAction || backendSupportsAction(channel.name, backend.name, canonicalAction);
     const authenticated = backendAuthSatisfied(channel.name, backend.name, env);
     const completeness = declared?.quality ?? 'full';
-    if (backend.type === 'native') {
-      rows.push({ backend: backend.name, mode: 'native', authenticated, actionVerified: supportsAction, completeness });
+    if (backend.type !== 'external') {
+      rows.push({ name: backend.name, backend: backend.name, mode: backend.type, authenticated, actionDeclared: supportsAction, actionVerified: false, completeness });
       continue;
     }
     if (!candidates.some((candidate) => candidate.name === backend.name)) {
-      rows.push({ backend: backend.name, mode: 'external', installed: false, responding: false, authenticated, actionVerified: supportsAction, completeness });
+      rows.push({ name: backend.name, backend: backend.name, mode: 'external', installed: null, responding: null, authenticated, actionDeclared: supportsAction, actionVerified: false, completeness });
       continue;
     }
     const probe = await runCommand(backend.command ?? '', [...(backend.probeArgs ?? ['--help'])], options, 8_000);
-    rows.push({ backend: backend.name, mode: 'external', installed: probe.code !== 127, responding: probe.code === 0, authenticated, actionVerified: supportsAction, completeness });
+    rows.push({ name: backend.name, backend: backend.name, mode: 'external', installed: probe.code !== 127, responding: probe.code === 0, authenticated, actionDeclared: supportsAction, actionVerified: false, completeness });
   }
   return rows;
 }
@@ -508,9 +527,4 @@ export function externalEnvironment(command: string, env: Record<string, string 
   ];
   const base = pickBaseEnv(env, allowed);
   return { ...(cookieProvider ? cookieAuthEnvironment(cookieProvider, env) : {}), ...base };
-}
-
-function tail(text: string): string {
-  const cleaned = text.trim();
-  return cleaned.length > 1000 ? cleaned.slice(-1000) : cleaned;
 }

@@ -8,6 +8,9 @@ import { callReachTool, externalEnvironment, probeEnvironment } from '../src/rea
 import { cmdTwinBody } from './shim-cmd.js';
 import { writeCookieState } from '../src/chrome/cookie-jar.js';
 import { openCliChildEnv } from '../src/social/social-opencli.js';
+import { CHANNEL_CAPABILITIES } from '../src/capabilities.js';
+import { SOCIAL_BACKEND_REGISTRY } from '../src/social/social.js';
+import { MEDIA_CANONICAL_ACTIONS, MEDIA_CHANNELS } from '../src/media/media-contract.js';
 
 const REDDIT_TOKEN = 'https://www.reddit.com/api/v1/access_token';
 const REDDIT_WWW = 'https://www.reddit.com/';
@@ -129,6 +132,96 @@ test('reach_status without action keeps channel-level reporting', async () => {
   assert.equal(youtube?.active_backend, 'youtube-data-api');
 });
 
+test('reach_status V2EX notifications selects API 2.0 only with PAT, without contacting V2EX', async () => {
+  await withFetch(() => { throw new Error('reach_status must not make an authenticated request'); }, async () => {
+    const status = async (env: Record<string, string>) => {
+      const result = await callNativeTool('reach_status', { family: 'social', action: 'get_notifications' }, { env });
+      return ((result.details as { channels: Array<Record<string, unknown>> }).channels).find((c) => c.name === 'v2ex');
+    };
+    const missing = await status({ PATH: '/nonexistent' });
+    assert.equal(missing?.status, 'off');
+    assert.equal(missing?.eligibility, 'authentication_required');
+    assert.equal(missing?.active_backend, null);
+    assert.equal(missing?.liveVerification, 'not_checked');
+    assert.match(String(missing?.message), /Authentication required/);
+
+    const syntheticPat = 'synthetic-v2ex-pat-do-not-print';
+    const present = await status({ PATH: '/nonexistent', V2EX_PAT: syntheticPat });
+    assert.equal(present?.status, 'ok');
+    assert.equal(present?.eligibility, 'eligible');
+    assert.equal(present?.active_backend, 'v2ex-api-v2');
+    assert.equal(present?.liveVerification, 'not_checked');
+    assert.equal((present?.backends as Array<Record<string, unknown>>).find((b) => b.backend === 'v2ex-api-v2')?.actionDeclared, true);
+    assert.equal((present?.backends as Array<Record<string, unknown>>).find((b) => b.backend === 'v2ex-api-v2')?.actionVerified, false);
+    assert.doesNotMatch(JSON.stringify(present), /synthetic-v2ex-pat-do-not-print/);
+  });
+});
+
+test('reach_status does not turn exit-zero CLI help into a verified action', async () => {
+  const dir = await withExecutableDir();
+  try {
+    await writeShim(dir, 'opencli', '#!/bin/sh\necho usage\nexit 0\n');
+    const result = await callNativeTool('reach_status', { family: 'social', action: 'search' }, { env: { PATH: dir } });
+    const facebook = ((result.details as { channels: Array<Record<string, unknown>> }).channels).find((c) => c.name === 'facebook');
+    assert.equal(facebook?.status, 'warn');
+    assert.equal(facebook?.eligibility, 'unknown');
+    assert.equal(facebook?.liveVerification, 'not_checked');
+    assert.equal(facebook?.active_backend, 'opencli');
+    const backend = (facebook?.backends as Array<Record<string, unknown>>).find((b) => b.backend === 'opencli');
+    assert.equal(backend?.responding, true);
+    assert.equal(backend?.actionDeclared, true);
+    assert.equal(backend?.actionVerified, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reach_status preserves native ordering and marks archive candidates selector-dependent', async () => {
+  const channel = async (family: string, action: string, name: string, env: Record<string, string>) => {
+    const result = await callNativeTool('reach_status', { family, action }, { env: { PATH: '/nonexistent', ...env } });
+    return ((result.details as { channels: Array<Record<string, unknown>> }).channels).find((row) => row.name === name);
+  };
+  const v2ex = await channel('social', 'get_topic', 'v2ex', { V2EX_PAT: 'fixture', V2EX_BACKEND: 'v2ex-api-v2' });
+  assert.equal(v2ex?.active_backend, 'v2ex-legacy-api');
+  const reddit = await channel('social', 'search', 'reddit', {});
+  assert.equal(reddit?.status, 'warn');
+  assert.equal(reddit?.eligibility, 'unknown');
+  assert.equal(reddit?.candidate_backend, 'arctic-shift');
+  assert.equal(reddit?.active_backend, null);
+  const archive = (reddit?.backends as Array<Record<string, unknown>>).find((row) => row.backend === 'arctic-shift');
+  assert.equal(archive?.mode, 'fallback');
+  assert.equal(archive?.completeness, 'degraded');
+  assert.equal(archive?.actionVerified, false);
+  const keyed = await channel('social', 'search', 'reddit', { REDDIT_COOKIE: 'session=fixture' });
+  assert.equal(keyed?.eligibility, 'eligible');
+  assert.equal(keyed?.liveVerification, 'not_checked');
+  const cookie = (keyed?.backends as Array<Record<string, unknown>>).find((row) => row.backend === 'reddit-cookie');
+  assert.equal(cookie?.actionDeclared, true);
+  assert.equal(cookie?.actionVerified, false);
+  const youtube = await channel('media', 'details', 'youtube', {});
+  assert.equal(youtube?.eligibility, 'eligible');
+  const oembed = (youtube?.backends as Array<Record<string, unknown>>).find((row) => row.backend === 'youtube-oembed');
+  assert.equal(oembed?.mode, 'fallback');
+  assert.equal(oembed?.actionVerified, false);
+});
+
+test('registry-declared social backends/actions match execution registry; media action vocabulary matches contract', () => {
+  for (const channel of CHANNEL_CAPABILITIES.filter((c) => c.family === 'social' && c.availability === 'available')) {
+    const actual = SOCIAL_BACKEND_REGISTRY.filter((entry) => entry.platforms.some((platform) => platform === channel.id));
+    assert.deepEqual(actual.map((entry) => entry.capability.name).sort(), channel.backends.map((backend) => backend.id).sort(), `${channel.id} backend names`);
+    for (const backend of channel.backends) {
+      const implementation = actual.find((entry) => entry.capability.name === backend.id);
+      assert.ok(implementation, `${channel.id}/${backend.id} has an execution contract`);
+      assert.deepEqual(implementation.capability.operations.map((op) => op.action).sort(), [...backend.actions].sort(), `${channel.id}/${backend.id} actions`);
+    }
+  }
+  for (const channel of MEDIA_CHANNELS) {
+    const declared = CHANNEL_CAPABILITIES.find((c) => c.id === channel);
+    assert.ok(declared, `${channel} has canonical capability declaration`);
+    assert.deepEqual(declared.actions.map((action) => action.action).sort(), [...MEDIA_CANONICAL_ACTIONS[channel]].sort(), `${channel} media actions`);
+  }
+});
+
 // ── Exact hostname/subdomain platform inference (never substring) ──
 
 test('platform inference rejects lookalike hosts instead of inferring', async () => {
@@ -221,7 +314,7 @@ test('reddit legacy spellings throw unsupported_action (canonical-only)', async 
   );
 });
 
-test('reach_status reports registry backends with installed/responding/authenticated/actionVerified', async () => {
+test('reach_status separates registry declarations from live action verification', async () => {
   const result = await callNativeTool('reach_status', { family: 'social' }, { env: { PATH: '/nonexistent' } });
   const channels = (result.details as { channels: Array<Record<string, unknown>> }).channels;
   const reddit = channels.find((c) => c.name === 'reddit');
@@ -229,7 +322,8 @@ test('reach_status reports registry backends with installed/responding/authentic
   const cookie = ((reddit?.backends as Array<Record<string, unknown>>)).find((b) => b.backend === 'reddit-cookie');
   assert.equal(cookie?.mode, 'native');
   assert.equal(cookie?.authenticated, false);
-  assert.equal(cookie?.actionVerified, true);
+  assert.equal(cookie?.actionDeclared, true);
+  assert.equal(cookie?.actionVerified, false);
   assert.equal(cookie?.completeness, 'full');
 });
 
