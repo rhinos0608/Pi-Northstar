@@ -116,6 +116,24 @@ test("media tool infers youtube from a canonical watch URL", async () => {
   );
 });
 
+test('oEmbed without a video title cannot manufacture details from the requested URL', async () => {
+  await withFetch(async (input) => {
+    assert.match(String(input), /^https:\/\/www\.youtube\.com\/oembed/);
+    return jsonResponse('{}');
+  }, async () => {
+    await assert.rejects(() => executeMedia('media',
+      { platform: 'youtube', action: 'details', id: 'missing-title' },
+      { env: {}, lookup: offlineLookup }), (error: unknown) => {
+      assert.ok(error instanceof SocialError);
+      assert.equal(error.code, 'backend_unavailable');
+      assert.deepEqual(backendAttemptsForError(error), [
+        { backend: 'youtube-oembed', stage: 'normalize', outcome: 'retryable_failure', code: 'malformed_upstream', reason: 'missing_oembed_title' },
+      ]);
+      return true;
+    });
+  });
+});
+
 test('media fallback records typed attempts without leaking API credentials or endpoints', async () => {
   const seen: string[] = [];
   await withFetch(async (input) => {

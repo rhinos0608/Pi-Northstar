@@ -20,6 +20,7 @@ import {
   type MediaVideoTranscriptV1,
 } from './media-contract.js';
 import { SocialError, type SocialPlatform } from '../social/social-contract.js';
+import { tagBackendFailure } from '../core/backend-failure-reason.js';
 
 export const YOUTUBE_TRANSCRIPT_BACKEND = 'youtube-transcript';
 
@@ -417,6 +418,11 @@ function normalizeYoutube(request: MediaRequest, plan: MediaBackendPlan, payload
     const target = typeof record['target'] === 'string' ? (record['target'] as string) : YOUTUBE_HOME;
     const videoId = target.startsWith('https://www.youtube.com/watch?') ? (new URL(target).searchParams.get('v') ?? undefined) : undefined;
     const title = optString(data['title']);
+    if (title === undefined) {
+      throw tagBackendFailure(new SocialError('malformed_upstream', 'youtube-oembed response has no video title', {
+        platform: mediaPlatform('youtube'), backend: plan.backend,
+      }), 'missing_oembed_title');
+    }
     const author = optString(data['author_name']);
     const authorUrl = validHttpUrl(optString(data['author_url']));
     const thumbnail = validHttpUrl(optString(data['thumbnail_url']));
