@@ -95,6 +95,17 @@ let _loopbackProxy: LoopbackProxy | null = null
 // Guards fresh loopback entry to prevent concurrent transitions
 let _transitionBusy = false
 
+/** Test-only route seam; production uses the real proxy, resolver and adapter. */
+export interface BrowserRouteTestSeams {
+  createProxy?: (policy: LoopbackDebugPolicy) => LoopbackProxy
+  resolveExecutable?: (explicitPath?: string) => Promise<string>
+  createAdapter?: (options: ConstructorParameters<typeof AgentBrowserAdapter>[0]) => AgentBrowserAdapter
+}
+let _routeSeams: BrowserRouteTestSeams = {}
+export function setBrowserRouteSeamsForTest(seams: BrowserRouteTestSeams = {}): void {
+  _routeSeams = seams
+}
+
 async function getAdapter(env?: Record<string, string | undefined>): Promise<AgentBrowserAdapter | BackendCallResult> {
   if (_loopbackPolicy) {
     // Loopback mode active — never create a normal adapter that could overwrite the confined one
@@ -121,15 +132,14 @@ async function disposeCurrentAdapter(): Promise<void> {
   _adapterGeneration++
   _adapterInit = null
   _loopbackPolicy = null
-  if (_adapter) {
-    const a = _adapter
-    _adapter = null
-    await a.close()
-  }
-  if (_loopbackProxy) {
-    const p = _loopbackProxy
-    _loopbackProxy = null
-    await p.close()
+  const adapter = _adapter
+  const proxy = _loopbackProxy
+  _adapter = null
+  _loopbackProxy = null
+  try {
+    if (adapter) await adapter.close()
+  } finally {
+    if (proxy) await proxy.close()
   }
 }
 
@@ -248,7 +258,7 @@ export async function browser(
   // user-chrome adapter rejects private targets pre-dispatch by design.
   const chromeAction = typeof args.action === 'string' ? args.action : ''
   const chromeUrl = typeof args.url === 'string' ? args.url : ''
-  const loopbackForced = _loopbackPolicy !== null || (chromeAction === 'navigate' && chromeUrl !== '' && parseLoopbackDebugTarget(chromeUrl) !== null)
+  const loopbackForced = _transitionBusy || _loopbackPolicy !== null || (chromeAction === 'navigate' && chromeUrl !== '' && parseLoopbackDebugTarget(chromeUrl) !== null)
   if (!loopbackForced) {
     const chrome = getUserChromeController(env)
     if (chrome.auth.canExecute()) {
@@ -288,6 +298,10 @@ async function agentBrowserRoute(
     }
   }
 
+  if (_transitionBusy && action !== 'close') {
+    return textResult({ error: 'Loopback transition already in progress', failureCategory: 'domain-blocked' })
+  }
+
   // Detect loopback navigate: parse target, start proxy if needed
   if (action === 'navigate' && url) {
     const policy = parseLoopbackDebugTarget(url)
@@ -305,47 +319,67 @@ async function agentBrowserRoute(
         return _adapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
       }
 
-      // Fresh loopback entry: guarded via boolean flag to prevent concurrent transitions
-      if (_transitionBusy) {
-        return textResult({ error: 'Loopback transition already in progress', failureCategory: 'domain-blocked' })
-      }
-      _transitionBusy = true;
-      try {
-        await disposeCurrentAdapter()
-        const proxy = new LoopbackProxy(policy)
-        let proxyUrl: string;
-        try {
-          proxyUrl = await proxy.start()
-        } catch (err) {
-          await proxy.close();
-          return textResult({ ok: false, error: `Failed to start loopback proxy: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' });
+      // Reserve the transition synchronously; close/abort invalidate its generation.
+      _transitionBusy = true
+      const disposing = disposeCurrentAdapter()
+      const generation = _adapterGeneration
+      let proxy: LoopbackProxy | null = null
+      let freshAdapter: AgentBrowserAdapter | null = null
+      let published = false
+      let retain = false
+      const checkCurrent = (): void => {
+        if (generation !== _adapterGeneration || options.signal?.aborted) {
+          throw new Error('Loopback transition cancelled')
         }
+      }
+      const onAbort = (): void => {
+        if (generation === _adapterGeneration) _adapterGeneration++
+      }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        await disposing
+        checkCurrent()
+        proxy = _routeSeams.createProxy?.(policy) ?? new LoopbackProxy(policy)
+        const proxyUrl = await proxy.start()
+        checkCurrent()
+        const executablePath = await (_routeSeams.resolveExecutable?.(env?.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH))
+        checkCurrent()
+        freshAdapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
+          env,
+          executablePath,
+          loopbackMode: { proxyUrl, origin: policy.origin },
+        })
+        // Publish policy, proxy and adapter together; no caller can observe a partial session.
         _loopbackProxy = proxy
         _loopbackPolicy = policy
-
-        try {
-          const executablePath = await resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH)
-          const freshAdapter = new AgentBrowserAdapter({
-            env,
-            executablePath,
-            loopbackMode: {
-              proxyUrl,
-              origin: policy.origin,
-            },
-          })
-          _adapter = freshAdapter
-
-          // Execute navigate (adapter will send open + navigate via confined process)
-          return freshAdapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
-        } catch (err) {
-          // Cleanup: proxy started but adapter/execute failed
-          _loopbackProxy = null;
-          _loopbackPolicy = null;
-          await proxy.close();
-          return textResult({ ok: false, error: `Loopback adapter failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' });
-        }
+        _adapter = freshAdapter
+        published = true
+        const result = await freshAdapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
+        checkCurrent()
+        retain = true
+        return result
+      } catch (err) {
+        return textResult({ ok: false, error: `Loopback transition failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' })
       } finally {
-        _transitionBusy = false;
+        options.signal?.removeEventListener('abort', onAbort)
+        try {
+          if (!retain) {
+            const ownsAdapter = freshAdapter !== null && _adapter === freshAdapter
+            const ownsProxy = proxy !== null && _loopbackProxy === proxy
+            if (ownsAdapter) {
+              _adapter = null
+              _loopbackPolicy = null
+            }
+            if (ownsProxy) _loopbackProxy = null
+            try {
+              if (freshAdapter && (!published || ownsAdapter)) await freshAdapter.close()
+            } finally {
+              if (proxy && (!published || ownsProxy)) await proxy.close()
+            }
+          }
+        } finally {
+          _transitionBusy = false
+        }
       }
     }
   }
