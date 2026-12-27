@@ -6,6 +6,7 @@ import { loadSearchMcpEnvironment, northstarStatusSnapshot, resolveSparqlConfig 
 import { PROVIDER_DESCRIPTORS } from './setup/providers.js';
 import { CHANNEL_CAPABILITIES, PUBLIC_TOOL_NAMES, assertPublicToolBudget, parsePublicToolAllowlist } from './capabilities.js';
 import { guardText } from './core/tool-output.js';
+import { parseReachCheck, reachCheckChoices, reachHealth, ReachCheckError } from './reach-health.js';
 import { validateBrowserRequest } from './browser/browser-policy.js';
 import { isExternalToolName, wrapUntrustedText } from './core/untrusted-content.js';
 import { DesktopService } from './desktop/desktop-tools.js';
@@ -1316,6 +1317,25 @@ function registerExpansionCommands(pi: ExtensionAPI, env: Record<string, string 
       const params = { ...(family ? { family } : {}), ...(action ? { action } : {}) };
       const result = await callSetupOrStatus('reach_status', params, env, ctx.signal);
       await showCommandResult(ctx, 'Reach Status', resultToText(result));
+    },
+  });
+
+  pi.registerCommand('reach-check', {
+    description: 'Explicit read-only live action check. Usage: /reach-check <channel> <action> [--authenticated]',
+    getArgumentCompletions: (prefix) => reachCheckChoices().filter(choice => choice.startsWith(prefix)).map(value => ({ value, label: value })),
+    handler: async (args, ctx) => {
+      if (!args.trim()) {
+        await showCommandResult(ctx, 'Reach Check', ['Opt-in native live checks (no setup or login):', ...reachCheckChoices(), 'Results retain only safe health metadata; existing credentials may be used for the selected action.'].join('\n'));
+        return;
+      }
+      try {
+        const result = await reachHealth.check(parseReachCheck(args), env, ctx.signal);
+        await showCommandResult(ctx, 'Reach Check', JSON.stringify(result, null, 2));
+      } catch (error) {
+        // Only the locally constructed input/cancellation errors may reach here;
+        // upstream exceptions are reduced to typed codes in ReachHealthMonitor.
+        await showCommandResult(ctx, 'Reach Check', ctx.signal?.aborted ? 'Check cancelled.' : error instanceof ReachCheckError ? error.message : 'Check failed; no health observation was saved.');
+      }
     },
   });
 

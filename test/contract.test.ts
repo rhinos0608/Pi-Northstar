@@ -20,12 +20,14 @@ const EXPECTED_COMMAND_NAMES = [
   'chrome-install',
   'northstar',
   'reach-status',
+  'reach-check',
   'reach-setup',
 ] as const;
 
 const DISALLOWED_TOOL_NAMES = [
   'github',
   'reach_status',
+  'reach_check',
   'reach_setup',
   'browse',
   'semantic_crawl',

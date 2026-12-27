@@ -13,6 +13,7 @@ import type { DnsLookup } from './network-policy.js';
 import { guardResult, jsonTextResult } from './core/tool-output.js';
 import { executeMedia } from './media/media.js';
 import { executeSocial } from './social/social.js';
+import { reachHealth } from './reach-health.js';
 
 export type ReachToolName = 'reach_status' | 'reach_setup' | 'social' | 'feeds' | 'media';
 
@@ -102,6 +103,7 @@ async function reachStatus(args: Record<string, unknown>, options: ReachToolOpti
   const channelsWithAuth = results.map((r) => {
     const name = typeof r.name === 'string' ? r.name : '';
     const auth = authForChannel(name, env);
+    const liveChecks = reachHealth.snapshots(name, action, env);
     return {
       ...r,
       // Status performs no action request, so even an eligible backend is
@@ -111,6 +113,7 @@ async function reachStatus(args: Record<string, unknown>, options: ReachToolOpti
       // Canonical action vocabulary from the registry (aliases excluded).
       actions: canonicalActionsFor(name),
       ...(action ? { requestedAction: action } : {}),
+      ...(liveChecks.length ? { liveChecks } : {}),
       auth: auth ?? { configured: false, keyNames: [], loginFlow: 'unknown', cookieDomains: [], risk: 'low' },
     };
   });
