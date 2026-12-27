@@ -88,6 +88,7 @@ export function browserToolConfigured(env: Record<string, string | undefined> = 
 
 let _adapter: AgentBrowserAdapter | null = null
 let _adapterInit: Promise<AgentBrowserAdapter> | null = null
+let _adapterGeneration = 0
 let _loopbackPolicy: LoopbackDebugPolicy | null = null
 let _loopbackProxy: LoopbackProxy | null = null
 
@@ -102,21 +103,27 @@ async function getAdapter(env?: Record<string, string | undefined>): Promise<Age
   }
   if (_adapter) return _adapter
   if (_adapterInit) return _adapterInit
+  const generation = _adapterGeneration
   _adapterInit = (async () => {
-    const executablePath = await resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH)
-    _adapter = new AgentBrowserAdapter({ env, executablePath })
-    _adapterInit = null
-    return _adapter
+    try {
+      const executablePath = await resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH)
+      if (generation !== _adapterGeneration) throw new Error('Browser session closed during initialization')
+      _adapter = new AgentBrowserAdapter({ env, executablePath })
+      return _adapter
+    } finally {
+      if (generation === _adapterGeneration) _adapterInit = null
+    }
   })()
   return _adapterInit
 }
 
 async function disposeCurrentAdapter(): Promise<void> {
+  _adapterGeneration++
+  _adapterInit = null
   _loopbackPolicy = null
   if (_adapter) {
     const a = _adapter
     _adapter = null
-    _adapterInit = null
     await a.close()
   }
   if (_loopbackProxy) {
