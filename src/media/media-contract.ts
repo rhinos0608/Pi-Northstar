@@ -266,7 +266,18 @@ export function validateMediaRequest(input: MediaRequestInput): {
       channel,
     });
   }
-  if (url !== undefined) selectors.url = url;
+  if (url !== undefined) {
+    let parsed: URL;
+    try { parsed = new URL(url); }
+    catch { throw mediaError('invalid_request', 'Invalid media URL', { channel }); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      // Terminal input rejection before dispatch; raw URL and upstream error
+      // text must not enter backend attempt diagnostics.
+      throw mediaError('invalid_request', 'Disallowed URL scheme; expected HTTP or HTTPS', { channel });
+    }
+    if (parsed.username || parsed.password) throw mediaError('invalid_request', 'URL credentials are not allowed', { channel });
+    selectors.url = url;
+  }
 
   const spec = MEDIA_ACTION_SELECTORS[channel][action] ?? {};
   const missingRequired = (spec.required ?? []).filter((field) => selectors[field] === undefined);
