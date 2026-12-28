@@ -251,6 +251,33 @@ test('non-cooperative runner cannot defeat deadline or cancellation and remains 
   assert.deepEqual(fresh(monitor.snapshots('v2ex', request.action, env)[0]!), timeout);
 });
 
+test('single-flight ownership spans typed rate-limit settlement through observation commit', async () => {
+  let finish!: (error: unknown) => void;
+  let calls = 0;
+  let triggerSecond = false;
+  let secondCheck: Promise<unknown> | undefined;
+  const monitor = new ReachHealthMonitor(() => {
+    ++calls;
+    return new Promise((_resolve, reject) => { finish = reject; });
+  }, () => {
+    if (triggerSecond) {
+      triggerSecond = false;
+      secondCheck = monitor.check(request, env);
+    }
+    return 100;
+  });
+  const first = monitor.check(request, env);
+  await Promise.resolve();
+  await Promise.resolve();
+  triggerSecond = true;
+  finish(new SocialError('rate_limited', 'upstream secret', { backend: 'v2ex-api-v2' }));
+  await first;
+  assert.ok(secondCheck);
+  await assert.rejects(secondCheck, /in progress/);
+  assert.equal(calls, 1);
+  assert.equal(fresh(monitor.snapshots('v2ex', request.action, env)[0]!).cooldownUntil, 60_100);
+});
+
 test('typed rate-limit pressure sets a visible per-action cooldown that expires or resets on config rotation', async () => {
   let now = 100;
   let calls = 0;
