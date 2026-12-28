@@ -6,8 +6,9 @@ import type { LoopbackProxy } from '../../src/browser/loopback-proxy.js'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 const env = { BROWSER_EXECUTABLE_PATH: '/fake/agent-browser' }
@@ -41,6 +42,31 @@ test('close invalidates a transition waiting for proxy start', async (t) => {
   await pending
   assert.equal(constructed, 0, 'closed transition must not publish an adapter')
   assert.equal(closed, 1, 'unpublished proxy must be closed')
+})
+
+test('close during executable resolution closes the started proxy before resolver release', async (t) => {
+  await closeBrowserSession()
+  t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
+  const resolving = deferred<void>()
+  const release = deferred<string>()
+  let proxyCloses = 0
+  let dispatches = 0
+  setBrowserRouteSeamsForTest({
+    createProxy: () => fakeProxy(async () => 'http://127.0.0.1:12345', async () => { proxyCloses++ }),
+    resolveExecutable: async () => { resolving.resolve(); return release.promise },
+    createAdapter: () => ({
+      execute: async () => { dispatches++; return { content: [], details: {} } },
+      close: async () => {},
+    } as unknown as AgentBrowserAdapter),
+  })
+  const pending = browser(target, { env })
+  await resolving.promise
+  await browser({ action: 'close' }, { env })
+  assert.equal(proxyCloses, 1, 'close must synchronously capture and release the listening proxy')
+  release.resolve('/fake/agent-browser')
+  await pending
+  assert.equal(proxyCloses, 1, 'transition cleanup must not close an already-claimed proxy twice')
+  assert.equal(dispatches, 0, 'stale transition must not dispatch after close')
 })
 
 test('close after adapter publication prevents stale navigation and releases both resources', async (t) => {
@@ -194,6 +220,43 @@ test('failed fresh navigate clears ownership and closes proxy even if adapter te
   const next = await browser(target, { env })
   assert.equal(next.failureCategory, undefined, 'failed transition must not leave stale confinement or busy state')
   assert.equal(constructed, 2)
+})
+
+test('failed resolver releases loopback policy so ordinary calls can recover', async (t) => {
+  await closeBrowserSession()
+  t.after(async () => { setBrowserRouteSeamsForTest(); resetUserChromeForTest(null); await closeBrowserSession() })
+  const resolving = deferred<void>()
+  const release = deferred<string>()
+  let proxyCloses = 0
+  let adaptersCreated = 0
+  let chromeCalls = 0
+  setBrowserRouteSeamsForTest({
+    createProxy: () => fakeProxy(async () => 'http://127.0.0.1:12345', async () => { proxyCloses++ }),
+    resolveExecutable: async () => { resolving.resolve(); return release.promise },
+    createAdapter: () => { adaptersCreated++; return fakeAdapter() },
+  })
+  const pending = browser(target, { env })
+  try {
+    await resolving.promise
+    release.reject(new Error('resolver failed'))
+    const failed = await pending
+    assert.equal(failed.failureCategory, 'domain-blocked')
+    assert.equal(proxyCloses, 1)
+    resetUserChromeForTest({
+      auth: { canExecute: () => true },
+      adapter: {
+        setAutomationEnabled: () => {},
+        execute: async () => { chromeCalls++; return { content: [], details: { ok: true } } },
+      },
+    } as unknown as UserChromeController)
+    const ordinary = await browser({ action: 'status' }, { env })
+    assert.equal(ordinary.failureCategory, undefined)
+    assert.equal(chromeCalls, 1, 'ordinary calls must recover their normal route after proxy cleanup')
+    assert.equal(adaptersCreated, 0)
+  } finally {
+    release.resolve('/fake/agent-browser')
+    await pending
+  }
 })
 
 test('abort during executable resolution prevents publishing and cleans up proxy', async (t) => {

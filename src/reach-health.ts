@@ -182,6 +182,27 @@ type ObservationInput = {
 
 type ObservationTransition = Pick<ObservationInput, 'probe' | 'previous' | 'outcome'> & { checkedAt: number };
 
+class CheckOwnershipLease {
+  private operationHasSettled = false;
+  private checkHasFinished = false;
+
+  constructor(private readonly release: () => void) {}
+
+  operationSettled(): void {
+    this.operationHasSettled = true;
+    this.releaseWhenComplete();
+  }
+
+  checkFinished(): void {
+    this.checkHasFinished = true;
+    this.releaseWhenComplete();
+  }
+
+  private releaseWhenComplete(): void {
+    if (this.operationHasSettled && this.checkHasFinished) this.release();
+  }
+}
+
 function workingBaseline(previous: CheckEntry | undefined, status: ReachHealthState, checkedAt: number): CheckEntry['lastWorking'] {
   if (status === 'healthy') return { at: checkedAt, status };
   // Keep a healthy baseline through degradation or failure; a degraded
@@ -250,17 +271,14 @@ export class ReachHealthMonitor {
     return { channel, action, freshness: 'fresh', observation };
   }
 
-  private runOperation(probe: Probe, env: Env, signal: AbortSignal, key: string): Promise<Outcome> {
-    // Release single-flight only when the adapter actually settles, even if
-    // the caller has already returned after a deadline or cancellation.
+  private runOperation(probe: Probe, env: Env, signal: AbortSignal): Promise<Outcome> {
     return Promise.resolve()
       .then(() => {
         signal.throwIfAborted();
         return this.run(probe.tool, { platform: probe.channel, action: probe.action, ...probe.selectors, limit: 1 }, env, signal);
       })
       .then(output => classifyResult(probe, output))
-      .catch(error => classifyError(probe, error))
-      .finally(() => { this.running.delete(key); });
+      .catch(error => classifyError(probe, error));
   }
 
   private async awaitOutcome(operation: Promise<Outcome>, combined: AbortSignal, caller: AbortSignal | undefined, timeout: AbortSignal): Promise<Outcome> {
@@ -304,14 +322,21 @@ export class ReachHealthMonitor {
     this.running.add(key);
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    // Race the deadline even when an adapter fails to honor its AbortSignal.
-    const operation = this.runOperation(probe, env, combined, key);
-    const outcome = await this.awaitOutcome(operation, combined, signal, timeout);
-    // The helper's resolved promise adds a microtask before recording; recheck
-    // precedence so an abort in that gap cannot become a health observation.
-    if (signal?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
-    return this.recordObservation({ probe, env, key, fingerprint: startFingerprint, previous: same,
-      outcome: timeout.aborted ? { status: 'failed', code: 'timeout' } : outcome });
+    // Keep ownership until both the adapter has settled and this caller has
+    // committed (or abandoned) its observation. Either side may finish first.
+    const ownership = new CheckOwnershipLease(() => this.running.delete(key));
+    const operation = this.runOperation(probe, env, combined).finally(() => ownership.operationSettled());
+    try {
+      // Race the deadline even when an adapter fails to honor its AbortSignal.
+      const outcome = await this.awaitOutcome(operation, combined, signal, timeout);
+      // The helper's resolved promise adds a microtask before recording; recheck
+      // precedence so an abort in that gap cannot become a health observation.
+      if (signal?.aborted) throw new ReachCheckError('Reach check cancelled; prior observation unchanged.');
+      return this.recordObservation({ probe, env, key, fingerprint: startFingerprint, previous: same,
+        outcome: timeout.aborted ? { status: 'failed', code: 'timeout' } : outcome });
+    } finally {
+      ownership.checkFinished();
+    }
   }
 }
 
