@@ -56,10 +56,14 @@ function isExplicitUrlPolicyRejection(error: unknown): boolean {
   return error instanceof Error && /Private\/reserved|Blocked hostname|Disallowed URL scheme|URL credentials/.test(error.message);
 }
 
-function rethrowCrawlFailure(error: unknown, work: CrawlPageWork): void {
-  if (work.signal?.aborted || error instanceof LeverPostingError) throw error;
-  const explicit = work.traversal.mode === 'flat' && work.traversal.explicitUrlSource;
-  if (explicit && isExplicitUrlPolicyRejection(error)) throw error;
+/** Both traversals must preserve cancellation and specialist admission failures. */
+function rethrowTerminalCrawlFailure(error: unknown, signal?: AbortSignal): void {
+  if (signal?.aborted || error instanceof LeverPostingError) throw error;
+}
+
+/** A flat explicit URL additionally preserves the caller's URL-policy rejection. */
+function rethrowExplicitUrlFailure(error: unknown, traversal: Extract<CrawlTraversal, { mode: 'flat' }>): void {
+  if (traversal.explicitUrlSource && isExplicitUrlPolicyRejection(error)) throw error;
 }
 
 async function crawlLinkedPages(work: CrawlPageWork, traversal: Extract<CrawlTraversal, { mode: 'linked' }>): Promise<void> {
@@ -73,22 +77,23 @@ async function crawlLinkedPages(work: CrawlPageWork, traversal: Extract<CrawlTra
       work.indexPage(page);
       if (entry.depth < traversal.maxDepth) frontier.addLinks(page, entry);
     } catch (error) {
-      rethrowCrawlFailure(error, work);
+      rethrowTerminalCrawlFailure(error, work.signal);
     }
   }
 }
 
-async function crawlFlatPages(work: CrawlPageWork): Promise<void> {
+async function crawlFlatPages(work: CrawlPageWork, traversal: Extract<CrawlTraversal, { mode: 'flat' }>): Promise<void> {
   for (const url of work.seeds.slice(0, work.maxPages)) {
     try {
       work.indexPage(await work.fetchPage(url));
     } catch (error) {
-      rethrowCrawlFailure(error, work);
+      rethrowTerminalCrawlFailure(error, work.signal);
+      rethrowExplicitUrlFailure(error, traversal);
     }
   }
 }
 
 /** Bound acquisition independently of ranking; preserve typed terminal failures. */
 export function acquireCrawlPages(work: CrawlPageWork): Promise<void> {
-  return work.traversal.mode === 'linked' ? crawlLinkedPages(work, work.traversal) : crawlFlatPages(work);
+  return work.traversal.mode === 'linked' ? crawlLinkedPages(work, work.traversal) : crawlFlatPages(work, work.traversal);
 }
