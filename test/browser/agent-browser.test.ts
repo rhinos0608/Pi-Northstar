@@ -34,6 +34,45 @@ test('close during executable verification prevents real adapter command dispatc
   assert.equal(existsSync(invoked), false, 'closed adapter dispatched a browser command')
 })
 
+test('observation dispatch keeps admission and prevents fallback after close', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'northstar-observation-close-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executablePath = join(root, 'fake-agent-browser.cjs');
+  const ready = join(root, 'read-ready');
+  const release = join(root, 'read-release');
+  const fallback = join(root, 'fallback-invoked');
+  await writeFile(executablePath, `#!/usr/bin/env node
+const fs = require('node:fs');
+const action = process.argv[2];
+if (action === '--version') { console.log('0.43.0'); }
+else if (action === 'read') {
+  fs.writeFileSync(${JSON.stringify(ready)}, 'yes');
+  const wait = Date.now() + 10000;
+  while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < wait) {}
+  console.log(JSON.stringify({ success: false, error: 'read unavailable' }));
+}
+else if (action === 'eval') {
+  fs.writeFileSync(${JSON.stringify(fallback)}, 'yes');
+  console.log(JSON.stringify({ success: true, data: { result: 'unexpected' } }));
+}
+else { console.log(JSON.stringify({ success: true, data: {} })); }
+`);
+  await chmod(executablePath, 0o700);
+  const adapter = new AgentBrowserAdapter({ executablePath, runtimeRoot: root });
+  const pending = adapter.execute({ action: 'text' });
+  try {
+    const deadline = Date.now() + 5000;
+    while (!existsSync(ready) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(existsSync(ready), 'read did not dispatch');
+    await adapter.close();
+  } finally {
+    await writeFile(release, 'yes');
+  }
+  const result = await pending;
+  assert.match(JSON.stringify(result), /Session closed/);
+  assert.equal(existsSync(fallback), false);
+});
+
 test('adapter close preserves caller-owned runtime roots and their unrelated files', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'northstar-owned-runtime-'));
   t.after(() => rm(root, { recursive: true, force: true }));
