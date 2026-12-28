@@ -347,80 +347,111 @@ async function agentBrowserRoute(
   return adapterOrResult
 }
 
-async function enterLoopbackSession(
+function enterLoopbackSession(
   policy: LoopbackDebugPolicy,
   args: Record<string, unknown>,
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
 ): Promise<BackendCallResult> {
+  return new LoopbackTransition(policy, args, env, signal).run()
+}
+
+/** Owns the staged resources until navigation succeeds or the transition is discarded. */
+class LoopbackTransition {
   // Reserve before the first await; close/abort invalidate this generation.
-  _transitionBusy = true
-  const disposing = disposeCurrentAdapter()
-  const generation = _adapterGeneration
-  let proxy: LoopbackProxy | null = null
-  let freshAdapter: AgentBrowserAdapter | null = null
-  let published = false
-  let retain = false
-  const checkCurrent = (): void => {
-    if (generation !== _adapterGeneration || signal?.aborted) {
+  private readonly disposing: Promise<void>
+  private readonly generation: number
+  private proxy: LoopbackProxy | null = null
+  private adapter: AgentBrowserAdapter | null = null
+  private published = false
+  private retain = false
+
+  constructor(
+    private readonly policy: LoopbackDebugPolicy,
+    private readonly args: Record<string, unknown>,
+    private readonly env: Record<string, string | undefined>,
+    private readonly signal?: AbortSignal,
+  ) {
+    _transitionBusy = true
+    this.disposing = disposeCurrentAdapter()
+    this.generation = _adapterGeneration
+  }
+
+  private readonly onAbort = (): void => {
+    if (this.generation === _adapterGeneration) _adapterGeneration++
+  }
+
+  private checkCurrent(): void {
+    if (this.generation !== _adapterGeneration || this.signal?.aborted) {
       throw new Error('Loopback transition cancelled')
     }
   }
-  const onAbort = (): void => {
-    if (generation === _adapterGeneration) _adapterGeneration++
+
+  private async acquireProxy(): Promise<string> {
+    this.proxy = _routeSeams.createProxy?.(this.policy) ?? new LoopbackProxy(this.policy)
+    const proxyUrl = await this.proxy.start()
+    this.checkCurrent()
+    return proxyUrl
   }
-  signal?.addEventListener('abort', onAbort, { once: true })
-  try {
-    await disposing
-    checkCurrent()
-    proxy = _routeSeams.createProxy?.(policy) ?? new LoopbackProxy(policy)
-    const proxyUrl = await proxy.start()
-    checkCurrent()
-    const executablePath = await (_routeSeams.resolveExecutable?.(env.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(env.BROWSER_EXECUTABLE_PATH))
-    checkCurrent()
-    freshAdapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
-      env,
+
+  private async createAndPublishAdapter(proxyUrl: string): Promise<AgentBrowserAdapter> {
+    const executablePath = await (_routeSeams.resolveExecutable?.(this.env.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(this.env.BROWSER_EXECUTABLE_PATH))
+    this.checkCurrent()
+    const adapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
+      env: this.env,
       executablePath,
-      loopbackMode: { proxyUrl, origin: policy.origin },
+      loopbackMode: { proxyUrl, origin: this.policy.origin },
     })
+    this.adapter = adapter
     // Publish policy, proxy and adapter together; no caller can observe a partial session.
-    _loopbackProxy = proxy
-    _loopbackPolicy = policy
-    _adapter = freshAdapter
-    published = true
-    const result = await freshAdapter.execute(args, { env, ...(signal ? { signal } : {}) })
-    checkCurrent()
-    retain = true
+    _loopbackProxy = this.proxy
+    _loopbackPolicy = this.policy
+    _adapter = adapter
+    this.published = true
+    return adapter
+  }
+
+  private async navigate(adapter: AgentBrowserAdapter): Promise<BackendCallResult> {
+    const result = await adapter.execute(this.args, { env: this.env, ...(this.signal ? { signal: this.signal } : {}) })
+    this.checkCurrent()
+    this.retain = true
     return result
-  } catch (err) {
-    return textResult({ ok: false, error: `Loopback transition failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' })
-  } finally {
-    signal?.removeEventListener('abort', onAbort)
+  }
+
+  async run(): Promise<BackendCallResult> {
+    this.signal?.addEventListener('abort', this.onAbort, { once: true })
     try {
-      if (!retain) await discardLoopbackTransition(freshAdapter, proxy, published)
+      await this.disposing
+      this.checkCurrent()
+      const proxyUrl = await this.acquireProxy()
+      const adapter = await this.createAndPublishAdapter(proxyUrl)
+      return await this.navigate(adapter)
+    } catch (err) {
+      return textResult({ ok: false, error: `Loopback transition failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' })
     } finally {
-      _transitionBusy = false
+      this.signal?.removeEventListener('abort', this.onAbort)
+      try {
+        if (!this.retain) await this.discard()
+      } finally {
+        _transitionBusy = false
+      }
     }
   }
-}
 
-/** Release only resources still owned by this transition; a later close may have taken them. */
-async function discardLoopbackTransition(
-  adapter: AgentBrowserAdapter | null,
-  proxy: LoopbackProxy | null,
-  published: boolean,
-): Promise<void> {
-  const ownsAdapter = adapter !== null && _adapter === adapter
-  const ownsProxy = proxy !== null && _loopbackProxy === proxy
-  if (ownsAdapter) {
-    _adapter = null
-    _loopbackPolicy = null
-  }
-  if (ownsProxy) _loopbackProxy = null
-  try {
-    if (adapter && (!published || ownsAdapter)) await adapter.close()
-  } finally {
-    if (proxy && (!published || ownsProxy)) await proxy.close()
+  /** Release only resources still owned by this transition; a later close may have taken them. */
+  private async discard(): Promise<void> {
+    const ownsAdapter = this.adapter !== null && _adapter === this.adapter
+    const ownsProxy = this.proxy !== null && _loopbackProxy === this.proxy
+    if (ownsAdapter) {
+      _adapter = null
+      _loopbackPolicy = null
+    }
+    if (ownsProxy) _loopbackProxy = null
+    try {
+      if (this.adapter && (!this.published || ownsAdapter)) await this.adapter.close()
+    } finally {
+      if (this.proxy && (!this.published || ownsProxy)) await this.proxy.close()
+    }
   }
 }
 
