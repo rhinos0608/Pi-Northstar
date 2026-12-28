@@ -14,6 +14,26 @@ test('adapter status reports exact executable version without browser launch', a
   await adapter.close();
 });
 
+test('close during executable verification prevents real adapter command dispatch', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'northstar-close-verify-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const executablePath = join(root, 'agent-browser.cjs')
+  const ready = join(root, 'version-ready')
+  const release = join(root, 'version-release')
+  const invoked = join(root, 'command-invoked')
+  await writeFile(executablePath, `#!/usr/bin/env node\nconst fs = require('node:fs');\nif (process.argv[2] === '--version') { fs.writeFileSync(${JSON.stringify(ready)}, 'yes'); const wait = Date.now() + 10000; while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < wait) {} console.log('0.43.0'); } else { fs.writeFileSync(${JSON.stringify(invoked)}, process.argv[2] || ''); console.log(JSON.stringify({ success: true, data: {} })); }\n`)
+  await chmod(executablePath, 0o700)
+  const adapter = new AgentBrowserAdapter({ executablePath })
+  const pending = adapter.execute({ action: 'snapshot' })
+  const deadline = Date.now() + 5000
+  while (!existsSync(ready) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.ok(existsSync(ready), 'version verification did not start')
+  await adapter.close()
+  await writeFile(release, 'yes')
+  await pending
+  assert.equal(existsSync(invoked), false, 'closed adapter dispatched a browser command')
+})
+
 test('adapter close preserves caller-owned runtime roots and their unrelated files', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'northstar-owned-runtime-'));
   t.after(() => rm(root, { recursive: true, force: true }));
