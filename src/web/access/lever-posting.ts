@@ -28,7 +28,7 @@ export class LeverPostingError extends Error {
 function isPublicBoardIndex(url: URL): boolean {
   if (url.pathname === '/') return !url.search;
   if (!BOARD.test(url.pathname)) return false;
-  return [...url.searchParams.keys()].every((key) => key === 'location');
+  return [...url.searchParams.keys()].every((key) => ['location', 'team', 'department', 'commitment'].includes(key));
 }
 
 /** Reject unsupported posting compositions before any provider dispatch. */
@@ -46,12 +46,12 @@ export function parseLeverPostingUrl(raw: string): LeverPostingUrl | undefined {
   let url: URL;
   try { url = new URL(raw); } catch { return undefined; }
   const host = url.hostname.toLowerCase();
-  if (host === 'jobs.lever.co.' || host === 'jobs.eu.lever.co.') throw new LeverPostingError('Unsupported Lever posting URL');
+  if (host === 'jobs.lever.co.' || host === 'jobs.eu.lever.co.') throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
   if (host !== 'jobs.lever.co' && host !== 'jobs.eu.lever.co') return undefined;
-  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) throw new LeverPostingError('Unsupported Lever posting URL');
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
   if (isPublicBoardIndex(url)) return undefined;
   const match = PATH.exec(url.pathname);
-  if (!match || [...url.searchParams.keys()].some((key) => !TRACKING.test(key))) throw new LeverPostingError('Unsupported Lever posting URL');
+  if (!match || [...url.searchParams.keys()].some((key) => !TRACKING.test(key))) throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
   const site = match[1]!;
   const id = match[2]!.toLowerCase();
   const canonical = `https://${url.hostname}/${site}/${id}`;
@@ -78,18 +78,63 @@ export interface LeverPostingObservation {
   workplaceType?: string;
 }
 
-/** One anonymous bounded GET, no redirects, no page fallback and no application fields. */
-export async function readLeverPosting(
-  posting: LeverPostingUrl,
-  options: { signal?: AbortSignal; lookup?: DnsLookup; fetchImpl?: typeof fetch } = {},
-): Promise<LeverPostingObservation> {
+type ReadOptions = { signal?: AbortSignal; lookup?: DnsLookup; fetchImpl?: typeof fetch };
+type PostingData = Record<string, unknown> & { text: string };
+
+/** DNS admission precedes the single anonymous GET; redirects are never followed. */
+async function fetchPosting(posting: LeverPostingUrl, options: ReadOptions, signal: AbortSignal): Promise<Response> {
   validateHttpUrl(posting.apiUrl);
-  const timeout = AbortSignal.timeout(15_000);
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   await resolvePublicHostname(new URL(posting.apiUrl).hostname, signal, options.lookup);
-  const response = await (options.fetchImpl ?? fetch)(posting.apiUrl, {
+  return (options.fetchImpl ?? fetch)(posting.apiUrl, {
     method: 'GET', redirect: 'manual', credentials: 'omit', headers: { Accept: 'application/json' }, signal,
   });
+}
+
+async function decodePosting(response: Response, posting: LeverPostingUrl, signal: AbortSignal): Promise<unknown> {
+  if (!/^application\/(json|[a-z0-9.-]+\+json)(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+    await response.body?.cancel();
+    throw new LeverPostingError('Lever posting response is not JSON');
+  }
+  try { return await safeResponseJson(response, posting.apiUrl, 1_000_000); }
+  catch (error) {
+    if (signal.aborted) throw error;
+    throw new LeverPostingError('Lever posting response malformed or too large');
+  }
+}
+
+function validatePosting(payload: unknown, posting: LeverPostingUrl): PostingData {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new LeverPostingError('Lever posting response malformed');
+  const data = payload as Record<string, unknown>;
+  if (typeof data.id !== 'string' || data.id.toLowerCase() !== posting.id || data.hostedUrl !== posting.url) {
+    throw new LeverPostingError('Lever posting identity mismatch');
+  }
+  if (typeof data.text !== 'string' || !data.text.trim()) throw new LeverPostingError('Lever posting response missing title');
+  return data as PostingData;
+}
+
+function cleanField(value: string, field: string): string {
+  return sanitizeInlineDataUris(value.slice(0, 500), `fetch.lever.${field}`).text;
+}
+
+function projectPosting(data: PostingData, base: Omit<LeverPostingObservation, 'state'>): LeverPostingObservation {
+  const title = cleanField(data.text, 'title');
+  if (!title.trim()) throw new LeverPostingError('Lever posting response missing title');
+  const observation: LeverPostingObservation = { ...base, state: 'observed', title };
+  const categories = data.categories && typeof data.categories === 'object' && !Array.isArray(data.categories)
+    ? data.categories as Record<string, unknown> : {};
+  for (const field of ['location', 'commitment', 'team', 'department'] as const) {
+    const value = categories[field];
+    if (typeof value === 'string' && value.trim()) observation[field] = cleanField(value, field);
+  }
+  if (typeof data.workplaceType === 'string' && data.workplaceType.trim()) observation.workplaceType = cleanField(data.workplaceType, 'workplaceType');
+  return observation;
+}
+
+/** One anonymous bounded GET, no redirects, no page fallback and no application fields. */
+export async function readLeverPosting(posting: LeverPostingUrl, options: ReadOptions = {}): Promise<LeverPostingObservation> {
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const response = await fetchPosting(posting, options, signal);
   const base = { observedAt: new Date().toISOString(), url: posting.url, apiUrl: posting.apiUrl, site: posting.site, id: posting.id };
   if (response.status === 404 || response.status === 410) {
     await response.body?.cancel();
@@ -99,34 +144,5 @@ export async function readLeverPosting(
     await response.body?.cancel();
     throw new LeverPostingError(response.status >= 300 && response.status < 400 ? 'Lever posting redirect rejected' : 'Lever posting upstream failure');
   }
-  if (!/^application\/(json|[a-z0-9.-]+\+json)(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
-    await response.body?.cancel();
-    throw new LeverPostingError('Lever posting response is not JSON');
-  }
-  let payload: unknown;
-  try { payload = await safeResponseJson(response, posting.apiUrl, 1_000_000); }
-  catch (error) {
-    if (signal.aborted) throw error;
-    throw new LeverPostingError('Lever posting response malformed or too large');
-  }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new LeverPostingError('Lever posting response malformed');
-  const data = payload as Record<string, unknown>;
-  if (typeof data.id !== 'string' || data.id.toLowerCase() !== posting.id || data.hostedUrl !== posting.url) {
-    throw new LeverPostingError('Lever posting identity mismatch');
-  }
-  if (typeof data.text !== 'string' || !data.text.trim()) {
-    throw new LeverPostingError('Lever posting response missing title');
-  }
-  const categories = data.categories && typeof data.categories === 'object' && !Array.isArray(data.categories)
-    ? data.categories as Record<string, unknown> : {};
-  const clean = (value: string, field: string): string => sanitizeInlineDataUris(value.slice(0, 500), `fetch.lever.${field}`).text;
-  const title = clean(data.text, 'title');
-  if (!title.trim()) throw new LeverPostingError('Lever posting response missing title');
-  const observation: LeverPostingObservation = { ...base, state: 'observed', title };
-  for (const field of ['location', 'commitment', 'team', 'department'] as const) {
-    const value = categories[field];
-    if (typeof value === 'string' && value.trim()) observation[field] = clean(value, field);
-  }
-  if (typeof data.workplaceType === 'string' && data.workplaceType.trim()) observation.workplaceType = clean(data.workplaceType, 'workplaceType');
-  return observation;
+  return projectPosting(validatePosting(await decodePosting(response, posting, signal), posting), base);
 }

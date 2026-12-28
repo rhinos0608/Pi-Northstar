@@ -64,7 +64,7 @@ test('fetch.read EU-hosted fictional posting uses only documented EU API host', 
 });
 
 test('fetch.read preserves generic public Lever board index/root reads', async () => {
-  for (const url of ['https://jobs.lever.co/', 'https://jobs.lever.co/fictional-board', 'https://jobs.lever.co/fictional-board/?location=Remote']) {
+  for (const url of ['https://jobs.lever.co/', 'https://jobs.lever.co/fictional-board', 'https://jobs.lever.co/fictional-board/?location=Remote', 'https://jobs.lever.co/fictional-board?team=Tools&department=Engineering&commitment=Contract']) {
     const visits: string[] = [];
     const result = await callNativeTool('fetch', { url }, {
       env: {}, rawFetchImpl: fetchWith(json(fixture), visits) as typeof fetch,
@@ -79,7 +79,9 @@ test('fetch.read distinguishes missing posting from upstream failure', async () 
   const visits: string[] = [];
   const missing = await callNativeTool('fetch', { url: hosted }, opts(fetchWith(new Response('', { status: 404 }), visits) as typeof fetch));
   assert.equal((missing.details as { state: string }).state, 'unavailable');
-  assert.deepEqual(visits, [api]);
+  const gone = await callNativeTool('fetch', { url: hosted }, opts(fetchWith(new Response('', { status: 410 }), visits) as typeof fetch));
+  assert.equal((gone.details as { state: string }).state, 'unavailable');
+  assert.deepEqual(visits, [api, api]);
   await assert.rejects(() => callNativeTool('fetch', { url: hosted }, opts(fetchWith(new Response('', { status: 503 }), visits) as typeof fetch)), /Lever posting upstream failure/);
 });
 
@@ -87,12 +89,17 @@ test('fetch.read rejects malformed, apply, credentialed and query-authority Leve
   const visits: string[] = [];
   const options = opts(fetchWith(json(fixture), visits) as typeof fetch);
   for (const url of [`${hosted}/apply`, `${hosted}?key=private`, `https://user:pass@jobs.lever.co/fictional-board/${id}`, `http://jobs.lever.co/fictional-board/${id}`, `https://jobs.lever.co/fictional-board/not-a-uuid`, `${hosted}#apply`, hosted.replace('jobs.lever.co', 'jobs.lever.co.')]) {
-    await assert.rejects(() => callNativeTool('fetch', { url }, options), /Unsupported Lever posting URL/);
+    await assert.rejects(() => callNativeTool('fetch', { url }, options), (error: Error & { code?: string }) => {
+      assert.match(error.message, /Unsupported Lever posting URL/);
+      assert.equal(error.code, 'invalid_input');
+      return true;
+    });
   }
   for (const args of [{ url: hosted, mode: 'raw' }, { url: hosted, query: 'engineering' }, { url: hosted, siteMap: true }, { url: hosted, maxChars: 100 }, { urls: [hosted], mode: 'answer', prompt: 'role?' }, { urls: ['https://example.org', hosted] }]) {
     await assert.rejects(() => callNativeTool('fetch', args, options), /Lever posting supports only queryless readable fetch/);
   }
   await assert.rejects(() => agenticBrowse({ url: hosted, maxChars: 20 }, options), /Lever posting supports only queryless readable fetch/);
+  await assert.rejects(() => callNativeTool('fetch', { url: 'https://jobs.lever.co/fictional-board?key=private' }, options), (error: Error & { code?: string }) => error.code === 'invalid_input');
   assert.deepEqual(visits, []);
 });
 
