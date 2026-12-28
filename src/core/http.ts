@@ -3,7 +3,6 @@ const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1_000_000;
 
 import { assertPublicHostname, resolvePublicHostname, type DnsLookup } from '../network-policy.js';
-import { assertNotLeverPostingRedirect } from '../web/access/lever-posting-url.js';
 
 /**
  * Validate a URL is HTTP or HTTPS with a public hostname.
@@ -30,8 +29,8 @@ export async function fetchJson(url: string, headersOrSignal: Record<string, str
   return safeResponseJson(response, url);
 }
 
-export async function fetchText(url: string, headersOrSignal: Record<string, string> | AbortSignal = {}, signal?: AbortSignal, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, lookup?: DnsLookup): Promise<string> {
-  const response = await fetchFollowingRedirects(url, headersOrSignal, signal, timeoutMs, 10, lookup);
+export async function fetchText(url: string, headersOrSignal: Record<string, string> | AbortSignal = {}, signal?: AbortSignal, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, lookup?: DnsLookup, beforeRedirect?: (target: string) => void): Promise<string> {
+  const response = await fetchFollowingRedirects(url, headersOrSignal, signal, timeoutMs, 10, lookup, beforeRedirect);
   return safeResponseText(response, url);
 }
 
@@ -41,7 +40,7 @@ export async function fetchText(url: string, headersOrSignal: Record<string, str
  * hostnames resolving to private/internal addresses). Max 10 hops;
  * a missing/invalid Location rejects.
  */
-async function fetchFollowingRedirects(url: string, headersOrSignal: Record<string, string> | AbortSignal = {}, signal?: AbortSignal, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, maxRedirects = 10, lookup?: DnsLookup): Promise<Response> {
+async function fetchFollowingRedirects(url: string, headersOrSignal: Record<string, string> | AbortSignal = {}, signal?: AbortSignal, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, maxRedirects = 10, lookup?: DnsLookup, beforeRedirect?: (target: string) => void): Promise<Response> {
   const { headers, effectiveSignal } = requestOptions(headersOrSignal, signal);
   // Single choke point: initial host gets static + DNS preflight here, and
   // every redirect hop below gets static + DNS preflight. Caller preflights
@@ -69,7 +68,7 @@ async function fetchFollowingRedirects(url: string, headersOrSignal: Record<stri
     const location = response.headers.get('location');
     if (!location) throw new Error(`Redirect without Location header for ${currentUrl}`);
     const nextUrl = validatePublicHttpUrl(new URL(location, currentUrl).href);
-    assertNotLeverPostingRedirect(nextUrl);
+    beforeRedirect?.(nextUrl);
     if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
       hopHeaders = stripCredentialHeaders(hopHeaders);
     }

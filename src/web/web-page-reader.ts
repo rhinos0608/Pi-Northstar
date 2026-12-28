@@ -22,6 +22,7 @@
 // fetch seam exposes no headers, so only the HTML leg contributes.
 
 import { fetchText, validateHttpUrl } from '../core/http.js';
+import { assertNotLeverPostingRedirect, LeverPostingError } from './access/lever-posting-url.js';
 import { type DnsLookup, resolvePublicHostname } from '../network-policy.js';
 import { ScraplingBridge } from './access/scrapling-bridge.js';
 import { fetchAuthenticatedReadablePage } from './access/web-access-auth-fetch.js';
@@ -105,6 +106,7 @@ export interface FetchPageRuntime {
  */
 export function isDiffbotFallbackEligible(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return false;
+  if (error instanceof LeverPostingError) return false;
   if ((error as { name?: unknown })?.name === 'DiffbotError' || error instanceof ContentLoginWallError) return false;
   const name = (error as { name?: unknown })?.name;
   if (name === 'AbortError') return signal?.aborted ? false : true;
@@ -313,6 +315,7 @@ export async function fetchReadablePage(
       // Rejections use a fixed boundary message: the validator echoes the URL
       // (including embedded credentials) in its error text.
       const bridgeFinalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
+      assertNotLeverPostingRedirect(bridgeFinalUrl);
       const bridgeTitle = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
       rejectExplicitLoginWall({ html: result.content, title: bridgeTitle });
       if (stripHtml(result.content).trim()) {
@@ -329,6 +332,8 @@ export async function fetchReadablePage(
         return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
       }
     } catch (error) {
+      // Bridge final-URL admission and explicit login walls are terminal.
+      if (error instanceof LeverPostingError) throw error;
       if (error instanceof ContentLoginWallError) throw error;
       if (!hasToken) {
         // Legacy no-token path: bridge errors are ignored before plain fetch;
@@ -345,7 +350,7 @@ export async function fetchReadablePage(
   let plainHtml: string | undefined;
   let plainTitle = '';
   try {
-    const html = await fetchText(url, signal ?? {}, signal, undefined, lookup);
+    const html = await fetchText(url, signal ?? {}, signal, undefined, lookup, assertNotLeverPostingRedirect);
     const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
     plainHtml = html;
     plainTitle = title;
@@ -353,6 +358,7 @@ export async function fetchReadablePage(
     if (stripHtml(html).trim()) return finalizeNativePage({ url, title, html });
     // Empty/unusable content: eligible for Analyze fallback (no primary error).
   } catch (error) {
+    if (error instanceof LeverPostingError) throw error;
     if (!hasToken) {
       // No Diffbot token: Analyze skipped, but gated external fetch
       // still runs when this failure is eligible (policy/size/404/410/abort fail closed inside).

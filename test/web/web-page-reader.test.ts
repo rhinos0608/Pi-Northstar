@@ -8,6 +8,8 @@ import {
   stripHtml,
 } from '../../src/web/web-page-reader.js';
 import * as web from '../../src/web/web.js';
+import { LeverPostingError } from '../../src/web/access/lever-posting-url.js';
+import type { ScraplingBridge } from '../../src/web/access/scrapling-bridge.js';
 
 test('stripHtml removes scripts, styles, comments, and tags', () => {
   const out = stripHtml(
@@ -54,6 +56,26 @@ test('isDiffbotFallbackEligible fails closed on abort, Diffbot, policy, DNS', ()
   assert.equal(isDiffbotFallbackEligible(new Error('fetch failed')), true);
   assert.equal(isDiffbotFallbackEligible(new Error('request timed out')), true);
   assert.equal(isDiffbotFallbackEligible(new Error('HTTP 503 for https://x')), true);
+  assert.equal(isDiffbotFallbackEligible(new LeverPostingError('redirect rejected', 'invalid_input')), false);
+});
+
+test('fetchReadablePage rejects named Lever bridge final URL before returning evidence', async () => {
+  let bridgeCalls = 0;
+  const bridge = {
+    fetch: async () => {
+      bridgeCalls++;
+      return {
+        url: 'https://jobs.lever.co/example-board/12345678-1234-1234-1234-123456789abc',
+        title: 'Posting',
+        content: '<p>must not enter evidence</p>',
+      };
+    },
+  } as unknown as ScraplingBridge;
+  await assert.rejects(
+    () => fetchReadablePage('https://example.com/redirect', undefined, bridge, publicLookup),
+    (error: Error & { code?: string }) => error instanceof LeverPostingError && error.code === 'invalid_input',
+  );
+  assert.equal(bridgeCalls, 1); // Final-URL admission is post-bridge; remote redirect dispatch cannot be prevented here.
 });
 
 test('fetchReadablePage test seam serves HTML without network', async () => {
