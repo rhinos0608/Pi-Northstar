@@ -406,6 +406,9 @@ export class AgentBrowserAdapter {
 
   private async ensureSession(options: AgentBrowserProcessOptions): Promise<void> {
     await this.resolveExecutable(options);
+    // Executable verification is asynchronous; close may have completed while
+    // it was pending. Do not allocate a runtime or dispatch after that boundary.
+    if (this._closed) throw new Error('Session closed');
     if (!this.session.runtimeRoot) {
       const root = options.runtimeRoot ?? await createRuntimeRoot();
       this._ownsRuntimeRoot = options.runtimeRoot === undefined;
