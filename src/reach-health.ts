@@ -190,16 +190,27 @@ function workingBaseline(previous: CheckEntry | undefined, status: ReachHealthSt
   return previous?.lastWorking;
 }
 
-function deriveObservation({ probe, previous, outcome, checkedAt }: ObservationTransition): Pick<CheckEntry, 'observation' | 'lastWorking'> {
+function observationTrend(previous: CheckEntry | undefined, status: ReachHealthState): Pick<ReachObservation, 'regression' | 'recovered'> {
   const priorWorking = previous?.lastWorking;
+  return {
+    regression: priorWorking !== undefined && (status === 'failed' || (status === 'degraded' && priorWorking.status === 'healthy')),
+    recovered: status === 'healthy' && previous?.observation.regression === true,
+  };
+}
+
+function rateLimitMetadata(outcome: Outcome, checkedAt: number): Pick<ReachObservation, 'cooldownUntil'> {
+  if (outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited')) {
+    return { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS };
+  }
+  return {};
+}
+
+function deriveObservation({ probe, previous, outcome, checkedAt }: ObservationTransition): Pick<CheckEntry, 'observation' | 'lastWorking'> {
   const lastWorking = workingBaseline(previous, outcome.status, checkedAt);
-  const regression = priorWorking !== undefined && (outcome.status === 'failed' || (outcome.status === 'degraded' && priorWorking.status === 'healthy'));
-  const recovered = outcome.status === 'healthy' && previous?.observation.regression === true;
-  const rateLimited = outcome.code === 'rate_limited' || outcome.attempts?.some(a => a.code === 'rate_limited');
   const observation: ReachObservation = {
     channel: probe.channel, action: probe.action, checkedAt, expiresAt: checkedAt + REACH_CHECK_TTL_MS,
-    ...outcome, ...(rateLimited ? { cooldownUntil: checkedAt + REACH_RATE_LIMIT_COOLDOWN_MS } : {}),
-    regression, recovered, ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
+    ...outcome, ...observationTrend(previous, outcome.status), ...rateLimitMetadata(outcome, checkedAt),
+    ...(lastWorking ? { lastWorkingAt: lastWorking.at } : {}),
   };
   return { observation, ...(lastWorking ? { lastWorking } : {}) };
 }
