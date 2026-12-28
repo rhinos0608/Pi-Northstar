@@ -87,7 +87,11 @@ test('fetch.read distinguishes missing posting from upstream failure', async () 
 
 test('fetch.read rejects malformed, apply, credentialed and query-authority Lever URLs before dispatch', async () => {
   const visits: string[] = [];
-  const options = opts(fetchWith(json(fixture), visits) as typeof fetch);
+  let genericFallbackCalls = 0;
+  const options = {
+    ...opts(fetchWith(json(fixture), visits) as typeof fetch),
+    fetchPageText: async () => { genericFallbackCalls += 1; throw new Error('generic fallback must not run'); },
+  };
   for (const url of [`${hosted}/apply`, `${hosted}?key=private`, `https://user:pass@jobs.lever.co/fictional-board/${id}`, `http://jobs.lever.co/fictional-board/${id}`, `https://jobs.lever.co/fictional-board/not-a-uuid`, `${hosted}#apply`, hosted.replace('jobs.lever.co', 'jobs.lever.co.')]) {
     await assert.rejects(() => callNativeTool('fetch', { url }, options), (error: Error & { code?: string }) => {
       assert.match(error.message, /Unsupported Lever posting URL/);
@@ -95,12 +99,18 @@ test('fetch.read rejects malformed, apply, credentialed and query-authority Leve
       return true;
     });
   }
-  for (const args of [{ url: hosted, mode: 'raw' }, { url: hosted, query: 'engineering' }, { url: hosted, siteMap: true }, { url: hosted, maxChars: 100 }, { urls: [hosted], mode: 'answer', prompt: 'role?' }, { urls: ['https://example.org', hosted] }]) {
+  for (const args of [
+    { url: hosted, mode: 'raw' }, { url: hosted, query: 'engineering' }, { url: hosted, searchQuery: 'engineering' },
+    { url: hosted, prompt: 'role?' }, { url: hosted, siteMap: false }, { url: hosted, topK: 1 },
+    { url: hosted, maxChars: 100 }, { url: hosted, maxPages: 1 }, { url: hosted, followLinks: false },
+    { urls: [hosted], mode: 'answer', prompt: 'role?' }, { urls: ['https://example.org', hosted] },
+  ]) {
     await assert.rejects(() => callNativeTool('fetch', args, options), /Lever posting supports only queryless readable fetch/);
   }
   await assert.rejects(() => agenticBrowse({ url: hosted, maxChars: 20 }, options), /Lever posting supports only queryless readable fetch/);
   await assert.rejects(() => callNativeTool('fetch', { url: 'https://jobs.lever.co/fictional-board?key=private' }, options), (error: Error & { code?: string }) => error.code === 'invalid_input');
   assert.deepEqual(visits, []);
+  assert.equal(genericFallbackCalls, 0);
 });
 
 test('fetch.read rejects empty titles and oversized or malformed API bodies without exposing raw content', async () => {
@@ -137,6 +147,48 @@ test('registered fetch.read handler preserves named API provenance with fictiona
     assert.equal(command.data.state, 'observed');
     await assert.rejects(() => callRegisteredTool('fetch', { url: hosted, maxChars: 20 }, { env: {}, lookup }), /Lever posting supports only queryless readable fetch/);
     assert.deepEqual(visits, [api]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('registered fetch.read refuses named Lever posting and apply redirect targets before the second raw request', async () => {
+  for (const destination of [hosted, `${hosted}/apply`]) {
+    const originalFetch = globalThis.fetch;
+    const visits: string[] = [];
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      visits.push(String(input));
+      assert.equal(init?.redirect, 'manual');
+      if (visits.length === 1) {
+        return new Response('', { status: 302, headers: { location: destination } });
+      }
+      return new Response('<html><body>should not be fetched</body></html>', { headers: { 'content-type': 'text/html' } });
+    };
+    try {
+      await assert.rejects(
+        () => callRegisteredTool('fetch', { url: 'https://jobs.lever.co/fictional-board', mode: 'raw' }, { env: {}, lookup }),
+        (error: Error & { code?: string }) => error.code === 'invalid_input',
+      );
+      assert.deepEqual(visits, ['https://jobs.lever.co/fictional-board']);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+test('generic fetch.read refuses a redirect to a named Lever posting before the second request', async () => {
+  const originalFetch = globalThis.fetch;
+  const visits: string[] = [];
+  globalThis.fetch = async (input: string | URL | Request) => {
+    visits.push(String(input));
+    return new Response('', { status: 302, headers: { location: hosted } });
+  };
+  try {
+    await assert.rejects(
+      () => callRegisteredTool('fetch', { url: 'https://example.org/redirect' }, { env: {}, lookup }),
+      (error: Error & { code?: string }) => error.code === 'invalid_input',
+    );
+    assert.deepEqual(visits, ['https://example.org/redirect']);
   } finally {
     globalThis.fetch = originalFetch;
   }

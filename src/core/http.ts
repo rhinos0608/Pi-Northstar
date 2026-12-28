@@ -3,6 +3,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1_000_000;
 
 import { assertPublicHostname, resolvePublicHostname, type DnsLookup } from '../network-policy.js';
+import { assertNotLeverPostingRedirect } from '../web/access/lever-posting-url.js';
 
 /**
  * Validate a URL is HTTP or HTTPS with a public hostname.
@@ -68,6 +69,7 @@ async function fetchFollowingRedirects(url: string, headersOrSignal: Record<stri
     const location = response.headers.get('location');
     if (!location) throw new Error(`Redirect without Location header for ${currentUrl}`);
     const nextUrl = validatePublicHttpUrl(new URL(location, currentUrl).href);
+    assertNotLeverPostingRedirect(nextUrl);
     if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
       hopHeaders = stripCredentialHeaders(hopHeaders);
     }

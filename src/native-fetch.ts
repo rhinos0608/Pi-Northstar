@@ -17,7 +17,7 @@ import { isPdfUrl, extractWebAccessPdfText, loadUnpdfExtractor, WEB_ACCESS_PDF_M
 import { pdfSparsePageWarnings } from './web/access/web-access-pdf-diagnostics.js';
 import { describeFetchedImage, fetchRemoteImage, isImageUrl } from './web/access/web-access-image.js';
 import { selectWebAccessReaderKind } from './web/access/web-access-specialization.js';
-import { admitLeverPostingFetch, LeverPostingError, parseLeverPostingUrl, readLeverPosting, type LeverPostingUrl } from './web/access/lever-posting.js';
+import { admitLeverPostingFetch, assertNotLeverPostingRedirect, LeverPostingError, parseLeverPostingUrl, readLeverPosting, type LeverPostingUrl } from './web/access/lever-posting.js';
 import { executeSocial, type ExecuteSocialOptions } from './social/social.js';
 import {
   extractSelectorsFromUrl,
@@ -941,6 +941,7 @@ export async function fetchRawUrl(url: string, options: NativeFetchOptions, maxB
       try { await response.body?.cancel(); } catch { /* discard best-effort */ }
       if (!location || hop === maxRedirects) throw new Error('fetch raw redirect failed');
       current = validateHttpUrl(new URL(location, current).href);
+      assertNotLeverPostingRedirect(current);
       await resolvePublicHostname(new URL(current).hostname, options.signal, options.lookup);
       continue;
     }
