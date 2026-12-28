@@ -272,22 +272,36 @@ type SearchSettlement =
   | { kind: 'failure'; info: { retryable: boolean; code: LedgerFailureCode } }
   | { kind: 'cancel' };
 
-function returnedSearchSettlement(result: AgentToolResult<unknown>, signal: AbortSignal | undefined): SearchSettlement {
+function returnedSearchCommand(result: AgentToolResult<unknown>): Record<string, unknown> | undefined {
   const details = isRecord(result.details) ? result.details : undefined;
   const candidate = isRecord(details?.details) ? details.details.northstarCommand : details?.northstarCommand;
-  const command = isRecord(candidate) ? candidate : undefined;
-  switch (command?.outcome) {
-    case 'cancelled':
-      return { kind: 'cancel' };
-    case 'failed':
-      if (signal?.aborted) return { kind: 'cancel' };
-      return { kind: 'failure', info: ledgerFailureFromCommandError(isRecord(command.error) ? command.error : undefined) };
-    case 'partial':
-    case 'degraded':
-      return { kind: 'incomplete', result };
-    default:
-      return { kind: 'success', result };
-  }
+  return isRecord(candidate) ? candidate : undefined;
+}
+
+type ReturnedSearchHandler = (
+  result: AgentToolResult<unknown>,
+  command: Record<string, unknown> | undefined,
+  signal: AbortSignal | undefined,
+) => SearchSettlement;
+
+function failedReturnedSearch(
+  _result: AgentToolResult<unknown>, command: Record<string, unknown> | undefined, signal: AbortSignal | undefined,
+): SearchSettlement {
+  if (signal?.aborted) return { kind: 'cancel' };
+  return { kind: 'failure', info: ledgerFailureFromCommandError(isRecord(command?.error) ? command.error : undefined) };
+}
+
+const incompleteReturnedSearch: ReturnedSearchHandler = (result) => ({ kind: 'incomplete', result });
+const returnedSearchHandlers = new Map<unknown, ReturnedSearchHandler>([
+  ['cancelled', () => ({ kind: 'cancel' })],
+  ['failed', failedReturnedSearch],
+  ['partial', incompleteReturnedSearch],
+  ['degraded', incompleteReturnedSearch],
+]);
+
+function returnedSearchSettlement(result: AgentToolResult<unknown>, signal: AbortSignal | undefined): SearchSettlement {
+  const command = returnedSearchCommand(result);
+  return returnedSearchHandlers.get(command?.outcome)?.(result, command, signal) ?? { kind: 'success', result };
 }
 
 function thrownSearchSettlement(error: unknown, signal: AbortSignal | undefined): SearchSettlement {
