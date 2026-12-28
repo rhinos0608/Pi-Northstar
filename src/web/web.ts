@@ -41,8 +41,8 @@ import { chunkText as chunkTextSmart } from '../search/chunker.js';
 import { VectorIndex } from '../search/vector-index.js';
 import { acquireSearchEmbeddings, type SearchEmbeddingProvider } from '../sidecar/embedding-provider.js';
 import { ScraplingBridge } from './access/scrapling-bridge.js';
-import { assertNotLeverPostingRedirect, LeverPostingError } from './access/lever-posting.js';
-import { extractLinksFromHtml } from './access/link-extraction.js';
+import { assertNotLeverPostingRedirect } from './access/lever-posting.js';
+import { acquireCrawlPages } from './web-crawl-acquisition.js';
 import { diffbotConfigured, searchDiffbot } from '../diffbot/diffbot-search.js';
 import { createAnalyzeBudget, type AnalyzeBudget } from '../diffbot/diffbot-extract.js';
 import { analyzeTextDiffbotKg, enhanceDiffbotKg } from '../diffbot/diffbot-kg.js';
@@ -813,83 +813,6 @@ async function openCrawlBridge(options: WebToolOptions, followLinks: boolean): P
   return bridge;
 }
 
-interface CrawlPageWork {
-  maxPages: number;
-  signal: AbortSignal | undefined;
-  fetchPage: (url: string) => Promise<ReadablePage>;
-  indexPage: (page: ReadablePage) => void;
-}
-
-interface FrontierEntry { url: string; depth: number; }
-
-/** Single queue owns normalized scheduling; only links on the initial host enter it. */
-class CrawlFrontier {
-  private readonly scheduled = new Set<string>();
-  private readonly queue: FrontierEntry[] = [];
-  private readonly rootHost: string;
-
-  constructor(seeds: string[]) {
-    this.rootHost = new URL(seeds[0]!).hostname.replace(/^www\./, '');
-    for (const seed of seeds) this.schedule(seed, 0);
-  }
-
-  private schedule(url: string, depth: number): void {
-    const normalized = normalizeUrl(url);
-    if (this.scheduled.has(normalized)) return;
-    this.scheduled.add(normalized);
-    this.queue.push({ url, depth });
-  }
-
-  next(): FrontierEntry | undefined {
-    return this.queue.shift();
-  }
-
-  addLinks(page: ReadablePage, depth: number): void {
-    // Preserve bridge links preferentially, falling back to local HTML extraction.
-    const links = page.links ?? [];
-    if (links.length === 0 && page.rawHtml) links.push(...extractLinksFromHtml(page.rawHtml, page.url));
-    for (const link of links) {
-      try {
-        const host = new URL(link).hostname.replace(/^www\./, '');
-        if (host === this.rootHost) this.schedule(link, depth);
-      } catch {
-        // Skip malformed links.
-      }
-    }
-  }
-}
-
-function rethrowCrawlFailure(error: unknown, signal?: AbortSignal, explicitUrlSource = false): void {
-  if (signal?.aborted || error instanceof LeverPostingError) throw error;
-  if (explicitUrlSource && error instanceof Error && /Private\/reserved|Blocked hostname|Disallowed URL scheme|URL credentials/.test(error.message)) throw error;
-}
-
-async function crawlLinkedPages(seedUrls: string[], work: CrawlPageWork & { maxDepth: number }): Promise<void> {
-  const frontier = new CrawlFrontier(seedUrls);
-  for (let attempted = 0; attempted < work.maxPages; attempted++) {
-    if (work.signal?.aborted) break;
-    const entry = frontier.next();
-    if (!entry) break;
-    try {
-      const page = await work.fetchPage(entry.url);
-      work.indexPage(page);
-      if (entry.depth < work.maxDepth) frontier.addLinks(page, entry.depth + 1);
-    } catch (error) {
-      rethrowCrawlFailure(error, work.signal);
-    }
-  }
-}
-
-async function crawlFlatPages(seedUrls: string[], work: CrawlPageWork, explicitUrlSource: boolean): Promise<void> {
-  for (const url of seedUrls.slice(0, work.maxPages)) {
-    try {
-      work.indexPage(await work.fetchPage(url));
-    } catch (error) {
-      rethrowCrawlFailure(error, work.signal, explicitUrlSource);
-    }
-  }
-}
-
 export async function semanticCrawl(args: Record<string, unknown>, options: WebToolOptions = {}): Promise<BackendCallResult> {
   const query = requireString(args.query, 'query');
   const source = asRecord(args.source);
@@ -975,11 +898,10 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
   };
 
   try {
-    if (followLinks) {
-      await crawlLinkedPages(seedUrls, { maxPages, maxDepth, signal: options.signal, fetchPage, indexPage });
-    } else {
-      await crawlFlatPages(seedUrls, { maxPages, signal: options.signal, fetchPage, indexPage }, explicitUrlSource);
-    }
+    await acquireCrawlPages({
+      seeds: seedUrls, maxPages, signal: options.signal, fetchPage, indexPage,
+      traversal: followLinks ? { mode: 'linked', maxDepth } : { mode: 'flat', explicitUrlSource },
+    });
   } finally {
     if (bridge) await bridge.close();
   }

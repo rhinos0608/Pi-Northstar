@@ -33,7 +33,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function assertPostingIdentity(data: Record<string, unknown>, posting: LeverPostingUrl): void {
-  if (typeof data.id !== 'string' || data.id.toLowerCase() !== posting.id || data.hostedUrl !== posting.url) {
+  const normalizedId = typeof data.id === 'string' ? data.id.toLowerCase() : undefined;
+  if (normalizedId !== posting.id || data.hostedUrl !== posting.url) {
     throw new LeverPostingError('Lever posting identity mismatch');
   }
 }
