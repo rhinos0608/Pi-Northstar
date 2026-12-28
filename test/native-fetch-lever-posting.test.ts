@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { agenticBrowse, dispatchFetch } from '../src/native-fetch.js';
 import { callNativeTool as callRegisteredTool } from '../src/native-tools.js';
+import { parseLeverPostingUrl } from '../src/web/access/lever-posting-url.js';
 
 // Exercise the fetch.read executor directly: the command wrapper does not expose the HTTP fixture seam.
 const callNativeTool = (_name: string, args: Record<string, unknown>, options: Parameters<typeof dispatchFetch>[1]) => dispatchFetch(args, options);
@@ -9,6 +10,15 @@ const callNativeTool = (_name: string, args: Record<string, unknown>, options: P
 const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const hosted = `https://jobs.lever.co/fictional-board/${id}`;
 const api = `https://api.lever.co/v0/postings/fictional-board/${id}?mode=json`;
+
+test('Lever URL parsing normalizes explicit HTTPS default port and canonicalizes posting identity', () => {
+  assert.deepEqual(parseLeverPostingUrl(`https://JOBS.LEVER.CO:443/fictional-board/${id.toUpperCase()}?utm_source=test&ref=directory`), {
+    url: hosted,
+    apiUrl: api,
+    site: 'fictional-board',
+    id,
+  });
+});
 const lookup = async () => [{ address: '93.184.216.34', family: 4 as const }];
 const fixture = {
   id, hostedUrl: hosted, text: 'Fictional Systems Engineer',

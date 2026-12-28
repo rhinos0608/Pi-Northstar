@@ -24,37 +24,57 @@ const HOSTS = Object.freeze({
   'jobs.eu.lever.co': 'api.eu.lever.co',
 });
 const BOARD_FILTERS = new Set(['location', 'team', 'department', 'commitment']);
-const UNSUPPORTED_COMPOSITION = [
-  'urls', 'siteMap', 'query', 'searchQuery', 'prompt', 'topK', 'maxChars', 'maxPages', 'followLinks',
-] as const;
+const COMPOSITION_POLICY = Object.freeze({
+  unsupportedFields: Object.freeze([
+    'urls', 'siteMap', 'query', 'searchQuery', 'prompt', 'topK', 'maxChars', 'maxPages', 'followLinks',
+  ] as const),
+  supportedMode: 'readable',
+});
+
+function resolveLeverHost(hostname: string): keyof typeof HOSTS | undefined {
+  const host = hostname.toLowerCase();
+  if (Object.hasOwn(HOSTS, host)) return host as keyof typeof HOSTS;
+  if (host.endsWith('.') && Object.hasOwn(HOSTS, host.slice(0, -1))) {
+    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
+  }
+  return undefined;
+}
+
+function assertLeverOrigin(url: URL, host: keyof typeof HOSTS): void {
+  if (url.username || url.password || url.hash) {
+    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
+  }
+  if (url.origin !== `https://${host}`) {
+    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
+  }
+}
 
 function isPublicBoardIndex(url: URL): boolean {
   if (url.pathname === '/') return !url.search;
   return BOARD_PATH.test(url.pathname) && [...url.searchParams.keys()].every((key) => BOARD_FILTERS.has(key));
 }
 
+function parsePostingIdentity(url: URL): Pick<LeverPostingUrl, 'site' | 'id'> {
+  const match = POSTING_PATH.exec(url.pathname);
+  if (!match) throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
+  if ([...url.searchParams.keys()].some((key) => !TRACKING_KEYS.test(key))) {
+    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
+  }
+  return { site: match[1]!, id: match[2]!.toLowerCase() };
+}
+
 /** Undefined means ordinary URL or explicitly public board index; malformed Lever shapes reject. */
 export function parseLeverPostingUrl(raw: string): LeverPostingUrl | undefined {
   let url: URL;
   try { url = new URL(raw); } catch { return undefined; }
-  const host = url.hostname.toLowerCase();
-  if (host.endsWith('.') && Object.hasOwn(HOSTS, host.slice(0, -1))) {
-    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
-  }
-  if (!Object.hasOwn(HOSTS, host)) return undefined;
-  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) {
-    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
-  }
+  const host = resolveLeverHost(url.hostname);
+  if (!host) return undefined;
+  assertLeverOrigin(url, host);
   if (isPublicBoardIndex(url)) return undefined;
-  const match = POSTING_PATH.exec(url.pathname);
-  if (!match || [...url.searchParams.keys()].some((key) => !TRACKING_KEYS.test(key))) {
-    throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
-  }
-  const site = match[1]!;
-  const id = match[2]!.toLowerCase();
+  const { site, id } = parsePostingIdentity(url);
   return {
     url: `https://${host}/${site}/${id}`,
-    apiUrl: `https://${HOSTS[host as keyof typeof HOSTS]}/v0/postings/${site}/${id}?mode=json`,
+    apiUrl: `https://${HOSTS[host]}/v0/postings/${site}/${id}?mode=json`,
     site,
     id,
   };
@@ -64,8 +84,9 @@ export function parseLeverPostingUrl(raw: string): LeverPostingUrl | undefined {
 export function admitLeverPostingFetch(args: Record<string, unknown>): void {
   const urls = [args.url, ...(Array.isArray(args.urls) ? args.urls : [])];
   if (!urls.some((value) => typeof value === 'string' && parseLeverPostingUrl(value))) return;
-  const unsupported = UNSUPPORTED_COMPOSITION.some((key) => args[key] !== undefined);
-  if (unsupported || (args.mode !== undefined && args.mode !== 'readable')) {
+  const hasUnsupportedField = COMPOSITION_POLICY.unsupportedFields.some((key) => args[key] !== undefined);
+  const hasUnsupportedMode = args.mode !== undefined && args.mode !== COMPOSITION_POLICY.supportedMode;
+  if (hasUnsupportedField || hasUnsupportedMode) {
     throw new LeverPostingError('Lever posting supports only queryless readable fetch', 'invalid_input');
   }
 }
