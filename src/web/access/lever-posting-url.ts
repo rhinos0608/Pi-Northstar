@@ -40,10 +40,14 @@ function resolveLeverHost(hostname: string): keyof typeof HOSTS | undefined {
   return undefined;
 }
 
-function assertLeverOrigin(url: URL, host: keyof typeof HOSTS): void {
+function assertUndecoratedLeverUrl(url: URL): void {
   if (url.username || url.password || url.hash) {
     throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
   }
+}
+
+function assertLeverOrigin(url: URL, host: keyof typeof HOSTS): void {
+  assertUndecoratedLeverUrl(url);
   if (url.origin !== `https://${host}`) {
     throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
   }
