@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,92 @@ test('adapter status reports exact executable version without browser launch', a
   const result = await adapter.status();
   assert.match(String(result.details && (result.details as Record<string, unknown>).version), /0\.43\.0/);
   await adapter.close();
+});
+
+test('close during executable verification prevents real adapter command dispatch', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'northstar-close-verify-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const executablePath = join(root, 'agent-browser.cjs')
+  const ready = join(root, 'version-ready')
+  const release = join(root, 'version-release')
+  const invoked = join(root, 'command-invoked')
+  await writeFile(executablePath, `#!/usr/bin/env node\nconst fs = require('node:fs');\nif (process.argv[2] === '--version') { fs.writeFileSync(${JSON.stringify(ready)}, 'yes'); const wait = Date.now() + 10000; while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < wait) {} console.log('0.43.0'); } else { fs.writeFileSync(${JSON.stringify(invoked)}, process.argv[2] || ''); console.log(JSON.stringify({ success: true, data: {} })); }\n`)
+  await chmod(executablePath, 0o700)
+  const adapter = new AgentBrowserAdapter({ executablePath })
+  const pending = adapter.execute({ action: 'snapshot' })
+  const deadline = Date.now() + 5000
+  while (!existsSync(ready) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.ok(existsSync(ready), 'version verification did not start')
+  await adapter.close()
+  await writeFile(release, 'yes')
+  await pending
+  assert.equal(existsSync(invoked), false, 'closed adapter dispatched a browser command')
+})
+
+test('observation dispatch keeps admission and prevents fallback after close', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'northstar-observation-close-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executablePath = join(root, 'fake-agent-browser.cjs');
+  const ready = join(root, 'read-ready');
+  const release = join(root, 'read-release');
+  const fallback = join(root, 'fallback-invoked');
+  await writeFile(executablePath, `#!/usr/bin/env node
+const fs = require('node:fs');
+const action = process.argv[2];
+if (action === '--version') { console.log('0.43.0'); }
+else if (action === 'read') {
+  fs.writeFileSync(${JSON.stringify(ready)}, 'yes');
+  const wait = Date.now() + 10000;
+  while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < wait) {}
+  console.log(JSON.stringify({ success: false, error: 'read unavailable' }));
+}
+else if (action === 'eval') {
+  fs.writeFileSync(${JSON.stringify(fallback)}, 'yes');
+  console.log(JSON.stringify({ success: true, data: { result: 'unexpected' } }));
+}
+else { console.log(JSON.stringify({ success: true, data: {} })); }
+`);
+  await chmod(executablePath, 0o700);
+  const adapter = new AgentBrowserAdapter({ executablePath, runtimeRoot: root });
+  const pending = adapter.execute({ action: 'text' });
+  try {
+    const deadline = Date.now() + 5000;
+    while (!existsSync(ready) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(existsSync(ready), 'read did not dispatch');
+    await adapter.close();
+  } finally {
+    await writeFile(release, 'yes');
+  }
+  const result = await pending;
+  assert.match(JSON.stringify(result), /Session closed/);
+  assert.equal(existsSync(fallback), false);
+});
+
+test('adapter close preserves caller-owned runtime roots and their unrelated files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'northstar-owned-runtime-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executablePath = join(root, 'fake-agent-browser.cjs');
+  await writeFile(executablePath, '#!/usr/bin/env node\nif (process.argv[2] === "--version") console.log("0.43.0"); else console.log(JSON.stringify({ success: true, data: {} }));\n');
+  await chmod(executablePath, 0o755);
+  for (const source of ['constructor', 'command'] as const) {
+    const runtimeRoot = join(root, source);
+    await mkdir(runtimeRoot);
+    const sentinel = join(runtimeRoot, 'unrelated.txt');
+    await writeFile(sentinel, 'keep');
+    const adapter = new AgentBrowserAdapter(source === 'constructor' ? { executablePath, runtimeRoot } : { executablePath });
+    try {
+      await adapter.execute({ action: 'snapshot' }, source === 'command' ? { runtimeRoot } : {});
+    } finally {
+      await adapter.close();
+    }
+    assert.ok(existsSync(sentinel), `${source} runtime root was deleted`);
+  }
+  const owned = new AgentBrowserAdapter({ executablePath });
+  await owned.execute({ action: 'snapshot' });
+  const ownedRoot = owned.sessionInfo.runtimeRoot;
+  assert.ok(existsSync(ownedRoot));
+  await owned.close();
+  assert.equal(existsSync(ownedRoot), false, 'adapter-created runtime root was not cleaned up');
 });
 
 test('screenshot returns Pi image content with mimeType', async () => {

@@ -1,6 +1,6 @@
-import type { ImageContent } from '@earendil-works/pi-ai';
 import type { BackendCallResult } from '../backend.js';
 import type { BrowserRequest, BatchCommand, SemanticActionRequest } from './browser-policy.js';
+import { readPageText, readPageHtml, readScreenshot, readTabs, readCurrentUrl, readCurrentTitle, type BrowserObservation } from './agent-browser-observations.js';
 import { parseLoopbackDebugTarget } from './loopback-debug-policy.js';
 import { enrichResult } from './browser-result.js';
 import { type ViewportPosition, READ_VIEWPORT_EXPR, isScrollNoop } from './scroll-verification.js';
@@ -30,7 +30,6 @@ import {
 import {
   runCommand,
   runBatchStdin,
-  runScreenshot,
   closeSession,
   createRuntimeRoot,
   cleanupRuntimeRoot,
@@ -194,6 +193,7 @@ export class AgentBrowserAdapter {
   private domainsFrozen = false;
   private _closed = false;
   private _sessionStarted = false;
+  private _ownsRuntimeRoot = false;
   private readonly pageState = new SessionPageStateStore();
   /** Immutable loopback mode, if active. */
   readonly loopbackMode?: AgentBrowserAdapterOptions['loopbackMode'];
@@ -330,9 +330,9 @@ export class AgentBrowserAdapter {
     if (this._closed) return;
     this._closed = true;
     if (this.hasActiveSession()) {
-      await closeSession(this.session, { executablePath: this.executablePath ?? '' });
+      await closeSession(this.session, { executablePath: this.executablePath ?? '', cleanupRuntimeRoot: false });
     }
-    if (this.session.runtimeRoot) {
+    if (this._ownsRuntimeRoot) {
       await cleanupRuntimeRoot(this.session.runtimeRoot);
     }
   }
@@ -379,21 +379,21 @@ export class AgentBrowserAdapter {
       close: () => this.handleClose(),
       navigate: (req, options) => this.handleNavigate(req, options),
       evaluate: (req, options) => this.handleEvaluate(req, options),
-      text: (req, options) => this.handleText(req, options),
-      html: (req, options) => this.handleHtml(req, options),
+      text: (_req, options) => this.observe(readPageText, options),
+      html: (_req, options) => this.observe(readPageHtml, options),
       click: (req, options) => this.handleClick(req, options),
       type: (req, options) => this.handleType(req, options),
       scroll: (req, options) => this.handleScroll(req, options),
-      tabs: (_req, options) => this.handleTabs(options),
+      tabs: (_req, options) => this.observe(readTabs, options),
       cookies: (req, options) => this.handleCookies(req, options),
       set_cookies: (req, options) => this.handleSetCookies(req, options),
-      screenshot: (req, options) => this.handleScreenshot(req, options),
+      screenshot: (_req, options) => this.observe(readScreenshot, options),
       snapshot: (req, options) => this.handleSnapshot(req, options),
       fill: (req, options) => this.handleFill(req, options),
       select: (req, options) => this.handleSelect(req, options),
       wait: (req, options) => this.handleWait(req, options),
-      get_url: (_req, options) => this.handleGetUrl(options),
-      get_title: (_req, options) => this.handleGetTitle(options),
+      get_url: (_req, options) => this.observe(readCurrentUrl, options),
+      get_title: (_req, options) => this.observe(readCurrentTitle, options),
       semanticAction: (req, options) => this.handleSemanticAction(req, options),
       job: (req, options) => this.handleJob(req, options),
       batch: (req, options) => this.handleBatch(req, options),
@@ -403,10 +403,26 @@ export class AgentBrowserAdapter {
     return handlers[action];
   }
 
+  private async observe(read: BrowserObservation, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
+    await this.ensureSession(options);
+    const assertOpen = () => { if (this._closed) throw new Error('Session closed'); };
+    assertOpen();
+    return read(this.mergeOptions(options), sanitizeErrorMessage, assertOpen);
+  }
+
   private async ensureSession(options: AgentBrowserProcessOptions): Promise<void> {
     await this.resolveExecutable(options);
+    // Executable verification is asynchronous; close may have completed while
+    // it was pending. Do not allocate a runtime or dispatch after that boundary.
+    if (this._closed) throw new Error('Session closed');
     if (!this.session.runtimeRoot) {
+      const ownsRuntimeRoot = options.runtimeRoot === undefined;
       const root = options.runtimeRoot ?? await createRuntimeRoot();
+      if (this._closed) {
+        if (ownsRuntimeRoot) await cleanupRuntimeRoot(root);
+        throw new Error('Session closed');
+      }
+      this._ownsRuntimeRoot = ownsRuntimeRoot;
       this.session = {
         runtimeRoot: root,
         namespace: generateNamespace(),
@@ -630,59 +646,6 @@ export class AgentBrowserAdapter {
     return this.formatEvaluateResult(result);
   }
 
-  private async handleText(_request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
-    await this.ensureSession(options);
-    const merged = this.mergeOptions(options);
-    const result = await runCommand(['read', '--json'], merged);
-    if (!result.success) {
-      const fallback = await runCommand(['eval', 'document.body.innerText'], merged);
-      if (!fallback.success) return jsonTextResult({ ok: false, error: sanitizeErrorMessage(fallback.error ?? 'Page text read failed') });
-      const data = fallback.data as {result?: unknown} | undefined;
-      const value = data?.result ?? fallback.data;
-      return textResult(typeof value === 'string' ? value : JSON.stringify(value ?? ''), { raw: fallback.data });
-    }
-    const data = result.data as { content?: string; text?: string } | undefined;
-    // `read --json` returns the page text under `content`; tolerate legacy `text`.
-    return textResult(data?.content ?? data?.text ?? (typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '')), { raw: result.data });
-  }
-
-  private async handleHtml(_request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
-    await this.ensureSession(options);
-    const merged = this.mergeOptions(options);
-    const result = await runCommand(['eval', 'document.documentElement.outerHTML'], merged);
-    if (!result.success) return jsonTextResult({ ok: false, error: sanitizeErrorMessage(result.error ?? 'HTML read failed') });
-    // eval results are wrapped in the --json envelope under `result`.
-    const data = result.data as { result?: unknown } | undefined;
-    const value = data?.result ?? result.data;
-    return textResult(typeof value === 'string' ? value : JSON.stringify(value ?? ''), { raw: result.data });
-  }
-
-  private async handleScreenshot(_request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
-    await this.ensureSession(options);
-    const merged = this.mergeOptions(options);
-
-    const shotResult = await runScreenshot(merged);
-    if ('error' in shotResult) {
-      return jsonTextResult({ error: sanitizeErrorMessage(shotResult.error) });
-    }
-
-    const image: ImageContent = {
-      type: 'image',
-      mimeType: shotResult.mediaType,
-      data: shotResult.data,
-    };
-
-    return {
-      content: [image],
-      details: {
-        mediaType: shotResult.mediaType,
-        width: shotResult.width,
-        height: shotResult.height,
-        byteLength: shotResult.byteLength,
-      },
-    };
-  }
-
   private validatedSelector(request: BrowserRequest): string {
     return request.selector ? validateSelector(request.selector) : '';
   }
@@ -862,18 +825,6 @@ export class AgentBrowserAdapter {
     const result = await runCommand(['close'], this.mergeOptions({}));
     if (result.success) this.pageState.clear(this.session.namespace);
     return jsonTextResult(result.success ? { ok: true, message: 'Browser closed' } : { error: sanitizeErrorMessage(result.error ?? 'Close failed') });
-  }
-
-  private async handleTabs(options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
-    await this.ensureSession(options);
-    const merged = this.mergeOptions(options);
-    const result = await runCommand(['tab', 'list', '--json'], merged);
-    if (!result.success) {
-      return jsonTextResult({ error: sanitizeErrorMessage(result.error || 'Failed to get tabs') });
-    }
-    const data = result.data as { tabs?: unknown[] } | undefined;
-    const tabs = Array.isArray(data?.tabs) ? data.tabs : (Array.isArray(result.data) ? result.data : []);
-    return jsonTextResult(tabs);
   }
 
   private async handleCookies(request: BrowserRequest, options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
@@ -1061,28 +1012,6 @@ export class AgentBrowserAdapter {
     // Wait for time
     const result = await runCommand(['wait', String(ms)], merged);
     return jsonTextResult(result.success ? { ok: true } : { ok: false, error: sanitizeErrorMessage(result.error ?? 'Command failed') });
-  }
-
-  private async handleGetUrl(options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
-    await this.ensureSession(options);
-    const merged = this.mergeOptions(options);
-    const result = await runCommand(['get', 'url'], merged);
-    if (!result.success) {
-      return jsonTextResult({ ok: false, error: sanitizeErrorMessage(result.error ?? 'Command failed') });
-    }
-    const data = result.data as {url?: string} | undefined;
-    return textResult(data?.url ?? (typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '')), { raw: result.data });
-  }
-
-  private async handleGetTitle(options: AgentBrowserProcessOptions): Promise<BackendCallResult> {
-    await this.ensureSession(options);
-    const merged = this.mergeOptions(options);
-    const result = await runCommand(['get', 'title'], merged);
-    if (!result.success) {
-      return jsonTextResult({ ok: false, error: sanitizeErrorMessage(result.error ?? 'Command failed') });
-    }
-    const data = result.data as {title?: string} | undefined;
-    return textResult(data?.title ?? (typeof result.data === 'string' ? result.data : JSON.stringify(result.data ?? '')), { raw: result.data });
   }
 
   // ── Component 9: semanticAction ──

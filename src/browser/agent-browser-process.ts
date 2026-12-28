@@ -826,7 +826,10 @@ export async function runScreenshot(
 /**
  * Close an agent-browser session.
  */
-export async function closeSession(session: AgentBrowserSession, options: AgentBrowserProcessOptions = {}): Promise<void> {
+export async function closeSession(
+  session: AgentBrowserSession,
+  options: AgentBrowserProcessOptions & { cleanupRuntimeRoot?: boolean } = {},
+): Promise<void> {
   try {
     const executablePath = await resolveAgentBrowserExecutable(options.executablePath);
     const env = buildSandboxEnvironment(options.env ?? process.env, session);
@@ -878,7 +881,7 @@ export async function closeSession(session: AgentBrowserSession, options: AgentB
   } catch {
     // Best effort cleanup
   } finally {
-    await cleanupRuntimeRoot(session.runtimeRoot);
+    if (options.cleanupRuntimeRoot !== false) await cleanupRuntimeRoot(session.runtimeRoot);
   }
 }
 

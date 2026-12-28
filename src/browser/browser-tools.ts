@@ -88,11 +88,23 @@ export function browserToolConfigured(env: Record<string, string | undefined> = 
 
 let _adapter: AgentBrowserAdapter | null = null
 let _adapterInit: Promise<AgentBrowserAdapter> | null = null
+let _adapterGeneration = 0
 let _loopbackPolicy: LoopbackDebugPolicy | null = null
 let _loopbackProxy: LoopbackProxy | null = null
 
 // Guards fresh loopback entry to prevent concurrent transitions
 let _transitionBusy = false
+
+/** Test-only route seam; production uses the real proxy, resolver and adapter. */
+export interface BrowserRouteTestSeams {
+  createProxy?: (policy: LoopbackDebugPolicy) => LoopbackProxy
+  resolveExecutable?: (explicitPath?: string) => Promise<string>
+  createAdapter?: (options: ConstructorParameters<typeof AgentBrowserAdapter>[0]) => AgentBrowserAdapter
+}
+let _routeSeams: BrowserRouteTestSeams = {}
+export function setBrowserRouteSeamsForTest(seams: BrowserRouteTestSeams = {}): void {
+  _routeSeams = seams
+}
 
 async function getAdapter(env?: Record<string, string | undefined>): Promise<AgentBrowserAdapter | BackendCallResult> {
   if (_loopbackPolicy) {
@@ -102,27 +114,32 @@ async function getAdapter(env?: Record<string, string | undefined>): Promise<Age
   }
   if (_adapter) return _adapter
   if (_adapterInit) return _adapterInit
+  const generation = _adapterGeneration
   _adapterInit = (async () => {
-    const executablePath = await resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH)
-    _adapter = new AgentBrowserAdapter({ env, executablePath })
-    _adapterInit = null
-    return _adapter
+    try {
+      const executablePath = await resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH)
+      if (generation !== _adapterGeneration) throw new Error('Browser session closed during initialization')
+      _adapter = new AgentBrowserAdapter({ env, executablePath })
+      return _adapter
+    } finally {
+      if (generation === _adapterGeneration) _adapterInit = null
+    }
   })()
   return _adapterInit
 }
 
 async function disposeCurrentAdapter(): Promise<void> {
+  _adapterGeneration++
+  _adapterInit = null
   _loopbackPolicy = null
-  if (_adapter) {
-    const a = _adapter
-    _adapter = null
-    _adapterInit = null
-    await a.close()
-  }
-  if (_loopbackProxy) {
-    const p = _loopbackProxy
-    _loopbackProxy = null
-    await p.close()
+  const adapter = _adapter
+  const proxy = _loopbackProxy
+  _adapter = null
+  _loopbackProxy = null
+  try {
+    if (adapter) await adapter.close()
+  } finally {
+    if (proxy) await proxy.close()
   }
 }
 
@@ -236,23 +253,28 @@ export async function browser(
     return textResult({ ok: false, message: 'Browser automation disabled by PI_SEARCH_BROWSER_AUTOMATION. Set it to 1 or unset to enable.' })
   }
 
-  // User-Chromium path: authorized grants route to the companion bridge.
-  // Loopback debug sessions always stay on the isolated backend: the
-  // user-chrome adapter rejects private targets pre-dispatch by design.
-  const chromeAction = typeof args.action === 'string' ? args.action : ''
-  const chromeUrl = typeof args.url === 'string' ? args.url : ''
-  const loopbackForced = _loopbackPolicy !== null || (chromeAction === 'navigate' && chromeUrl !== '' && parseLoopbackDebugTarget(chromeUrl) !== null)
-  if (!loopbackForced) {
-    const chrome = getUserChromeController(env)
-    if (chrome.auth.canExecute()) {
-      if (chromeAction === 'close') {
-        await disposeCurrentAdapter()
-      }
-      return chrome.adapter.execute(args, { ...(options.signal ? { signal: options.signal } : {}) })
-    }
-  }
-
+  const chrome = authorizedUserChrome(args, env)
+  if (chrome) return executeUserChrome(chrome, args, options.signal)
   return agentBrowserRoute(args, options)
+}
+
+/** A confined session or a loopback navigation must never consult user Chrome. */
+function requiresIsolatedBrowser(args: Record<string, unknown>): boolean {
+  if (_transitionBusy || _loopbackPolicy !== null) return true
+  const action = typeof args.action === 'string' ? args.action : ''
+  const url = typeof args.url === 'string' ? args.url : ''
+  return action === 'navigate' && url !== '' && parseLoopbackDebugTarget(url) !== null
+}
+
+function authorizedUserChrome(args: Record<string, unknown>, env: Record<string, string | undefined>): UserChromeController | null {
+  if (requiresIsolatedBrowser(args)) return null
+  const chrome = getUserChromeController(env)
+  return chrome.auth.canExecute() ? chrome : null
+}
+
+async function executeUserChrome(chrome: UserChromeController, args: Record<string, unknown>, signal?: AbortSignal): Promise<BackendCallResult> {
+  if (args.action === 'close') await disposeCurrentAdapter()
+  return chrome.adapter.execute(args, { ...(signal ? { signal } : {}) })
 }
 
 // ── Agent-browser route ──
@@ -281,6 +303,10 @@ async function agentBrowserRoute(
     }
   }
 
+  if (_transitionBusy && action !== 'close') {
+    return textResult({ error: 'Loopback transition already in progress', failureCategory: 'domain-blocked' })
+  }
+
   // Detect loopback navigate: parse target, start proxy if needed
   if (action === 'navigate' && url) {
     const policy = parseLoopbackDebugTarget(url)
@@ -298,48 +324,7 @@ async function agentBrowserRoute(
         return _adapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
       }
 
-      // Fresh loopback entry: guarded via boolean flag to prevent concurrent transitions
-      if (_transitionBusy) {
-        return textResult({ error: 'Loopback transition already in progress', failureCategory: 'domain-blocked' })
-      }
-      _transitionBusy = true;
-      try {
-        await disposeCurrentAdapter()
-        const proxy = new LoopbackProxy(policy)
-        let proxyUrl: string;
-        try {
-          proxyUrl = await proxy.start()
-        } catch (err) {
-          await proxy.close();
-          return textResult({ ok: false, error: `Failed to start loopback proxy: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' });
-        }
-        _loopbackProxy = proxy
-        _loopbackPolicy = policy
-
-        try {
-          const executablePath = await resolvePreferredAgentBrowserExecutable(env?.BROWSER_EXECUTABLE_PATH)
-          const freshAdapter = new AgentBrowserAdapter({
-            env,
-            executablePath,
-            loopbackMode: {
-              proxyUrl,
-              origin: policy.origin,
-            },
-          })
-          _adapter = freshAdapter
-
-          // Execute navigate (adapter will send open + navigate via confined process)
-          return freshAdapter.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
-        } catch (err) {
-          // Cleanup: proxy started but adapter/execute failed
-          _loopbackProxy = null;
-          _loopbackPolicy = null;
-          await proxy.close();
-          return textResult({ ok: false, error: `Loopback adapter failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' });
-        }
-      } finally {
-        _transitionBusy = false;
-      }
+      return enterLoopbackSession(policy, args, env, options.signal)
     }
   }
 
@@ -360,6 +345,135 @@ async function agentBrowserRoute(
     return adapterOrResult.execute(args, { env, ...(options.signal ? { signal: options.signal } : {}) })
   }
   return adapterOrResult
+}
+
+function enterLoopbackSession(
+  policy: LoopbackDebugPolicy,
+  args: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+): Promise<BackendCallResult> {
+  return new LoopbackTransition(policy, args, env, signal).run()
+}
+
+/** Owns the staged resources until navigation succeeds or the transition is discarded. */
+class LoopbackTransition {
+  // Reserve before the first await; close/abort invalidate this generation.
+  private readonly disposing: Promise<void>
+  private readonly generation: number
+  private proxy: LoopbackProxy | null = null
+  private adapter: AgentBrowserAdapter | null = null
+  private published = false
+  private proxyPublished = false
+  private retain = false
+
+  constructor(
+    private readonly policy: LoopbackDebugPolicy,
+    private readonly args: Record<string, unknown>,
+    private readonly env: Record<string, string | undefined>,
+    private readonly signal?: AbortSignal,
+  ) {
+    _transitionBusy = true
+    this.disposing = disposeCurrentAdapter()
+    this.generation = _adapterGeneration
+  }
+
+  private readonly onAbort = (): void => {
+    if (this.generation === _adapterGeneration) _adapterGeneration++
+  }
+
+  private checkCurrent(): void {
+    if (this.generation !== _adapterGeneration || this.signal?.aborted) {
+      throw new Error('Loopback transition cancelled')
+    }
+  }
+
+  private async acquireProxy(): Promise<string> {
+    this.proxy = _routeSeams.createProxy?.(this.policy) ?? new LoopbackProxy(this.policy)
+    const proxyUrl = await this.proxy.start()
+    this.checkCurrent()
+    // Publish teardown ownership before executable resolution, which may remain
+    // pending after close. The policy gate keeps ordinary calls isolated.
+    _loopbackProxy = this.proxy
+    _loopbackPolicy = this.policy
+    this.proxyPublished = true
+    return proxyUrl
+  }
+
+  private async createAndPublishAdapter(proxyUrl: string): Promise<AgentBrowserAdapter> {
+    this.checkCurrent()
+    const executablePath = await (_routeSeams.resolveExecutable?.(this.env.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(this.env.BROWSER_EXECUTABLE_PATH))
+    this.checkCurrent()
+    const adapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
+      env: this.env,
+      executablePath,
+      loopbackMode: { proxyUrl, origin: this.policy.origin },
+    })
+    this.adapter = adapter
+    // The policy and proxy are already published; expose the adapter only once
+    // its executable has resolved and the confined adapter exists.
+    _adapter = adapter
+    this.published = true
+    return adapter
+  }
+
+  private async navigate(adapter: AgentBrowserAdapter): Promise<BackendCallResult> {
+    this.checkCurrent()
+    const result = await adapter.execute(this.args, { env: this.env, ...(this.signal ? { signal: this.signal } : {}) })
+    this.checkCurrent()
+    this.retain = true
+    return result
+  }
+
+  async run(): Promise<BackendCallResult> {
+    this.signal?.addEventListener('abort', this.onAbort, { once: true })
+    try {
+      await this.disposing
+      this.checkCurrent()
+      const proxyUrl = await this.acquireProxy()
+      const adapter = await this.createAndPublishAdapter(proxyUrl)
+      return await this.navigate(adapter)
+    } catch (err) {
+      return textResult({ ok: false, error: `Loopback transition failed: ${err instanceof Error ? err.message : String(err)}`, failureCategory: 'domain-blocked' })
+    } finally {
+      this.signal?.removeEventListener('abort', this.onAbort)
+      try {
+        if (!this.retain) await this.discard()
+      } finally {
+        _transitionBusy = false
+      }
+    }
+  }
+
+  /** Claim resources before awaiting teardown so a later transition cannot take them. */
+  private claimAdapterForCleanup(): AgentBrowserAdapter | null {
+    if (!this.adapter || (this.published && _adapter !== this.adapter)) return null
+    if (this.published) {
+      _adapter = null
+      _loopbackPolicy = null
+    }
+    return this.adapter
+  }
+
+  private claimProxyForCleanup(): LoopbackProxy | null {
+    if (!this.proxy || (this.proxyPublished && _loopbackProxy !== this.proxy)) return null
+    if (this.proxyPublished) {
+      _loopbackProxy = null
+      if (_loopbackPolicy === this.policy) _loopbackPolicy = null
+    }
+    return this.proxy
+  }
+
+  /** Release only resources still owned by this transition; a later close may have taken them. */
+  private async discard(): Promise<void> {
+    const adapter = this.claimAdapterForCleanup()
+    const proxy = this.claimProxyForCleanup()
+    try {
+      if (adapter) await adapter.close()
+    } finally {
+      if (proxy) await proxy.close()
+    }
+  }
 }
 
 /** Narrowing guard for the adapter/result union returned by getAdapter. */
