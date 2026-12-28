@@ -440,19 +440,30 @@ class LoopbackTransition {
     }
   }
 
-  /** Release only resources still owned by this transition; a later close may have taken them. */
-  private async discard(): Promise<void> {
-    const ownsAdapter = this.adapter !== null && _adapter === this.adapter
-    const ownsProxy = this.proxy !== null && _loopbackProxy === this.proxy
-    if (ownsAdapter) {
+  /** Claim resources before awaiting teardown so a later transition cannot take them. */
+  private claimAdapterForCleanup(): AgentBrowserAdapter | null {
+    if (!this.adapter || (this.published && _adapter !== this.adapter)) return null
+    if (this.published) {
       _adapter = null
       _loopbackPolicy = null
     }
-    if (ownsProxy) _loopbackProxy = null
+    return this.adapter
+  }
+
+  private claimProxyForCleanup(): LoopbackProxy | null {
+    if (!this.proxy || (this.published && _loopbackProxy !== this.proxy)) return null
+    if (this.published) _loopbackProxy = null
+    return this.proxy
+  }
+
+  /** Release only resources still owned by this transition; a later close may have taken them. */
+  private async discard(): Promise<void> {
+    const adapter = this.claimAdapterForCleanup()
+    const proxy = this.claimProxyForCleanup()
     try {
-      if (this.adapter && (!this.published || ownsAdapter)) await this.adapter.close()
+      if (adapter) await adapter.close()
     } finally {
-      if (this.proxy && (!this.published || ownsProxy)) await this.proxy.close()
+      if (proxy) await proxy.close()
     }
   }
 }
