@@ -24,19 +24,24 @@ async function decodeResponse(response: Response, url: string, signal: AbortSign
   }
 }
 
-/** One anonymous, bounded GET to the API URL derived from admitted posting identity. */
-export async function fetchLeverPostingPayload(
-  posting: LeverPostingUrl,
-  options: LeverPostingTransportOptions = {},
-): Promise<LeverPostingPayloadResult> {
-  const timeout = AbortSignal.timeout(15_000);
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  validateHttpUrl(posting.apiUrl);
-  await resolvePublicHostname(new URL(posting.apiUrl).hostname, signal, options.lookup);
-  const response = await (options.fetchImpl ?? fetch)(posting.apiUrl, {
+async function requestLeverPosting(
+  apiUrl: string,
+  options: LeverPostingTransportOptions,
+  signal: AbortSignal,
+): Promise<Response> {
+  validateHttpUrl(apiUrl);
+  await resolvePublicHostname(new URL(apiUrl).hostname, signal, options.lookup);
+  return (options.fetchImpl ?? fetch)(apiUrl, {
     method: 'GET', redirect: 'manual', credentials: 'omit',
     headers: { Accept: 'application/json' }, signal,
   });
+}
+
+async function admitLeverPostingResponse(
+  response: Response,
+  apiUrl: string,
+  signal: AbortSignal,
+): Promise<LeverPostingPayloadResult> {
   const observedAt = new Date().toISOString();
   if (response.status === 404 || response.status === 410) {
     await response.body?.cancel();
@@ -47,5 +52,16 @@ export async function fetchLeverPostingPayload(
     throw new LeverPostingError(response.status >= 300 && response.status < 400
       ? 'Lever posting redirect rejected' : 'Lever posting upstream failure');
   }
-  return { state: 'received', observedAt, payload: await decodeResponse(response, posting.apiUrl, signal) };
+  return { state: 'received', observedAt, payload: await decodeResponse(response, apiUrl, signal) };
+}
+
+/** One anonymous, bounded GET to the API URL derived from admitted posting identity. */
+export async function fetchLeverPostingPayload(
+  posting: LeverPostingUrl,
+  options: LeverPostingTransportOptions = {},
+): Promise<LeverPostingPayloadResult> {
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const response = await requestLeverPosting(posting.apiUrl, options, signal);
+  return admitLeverPostingResponse(response, posting.apiUrl, signal);
 }
