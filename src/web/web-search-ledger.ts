@@ -296,6 +296,20 @@ export class WebSearchLedger {
     });
   }
 
+  /** Settle a partial/degraded result for current subscribers without caching
+   *  it as a completed success or charging it as a full failure. */
+  completeIncomplete(key: string, result: unknown): void {
+    const flying = this.inFlight.get(key);
+    const context = this.pending.get(key);
+    if (flying === undefined && context === undefined) return; // active-cap bypass has no owned state
+    this.inFlight.delete(key);
+    this.pending.delete(key);
+    // An earlier retryable failure is no longer the latest outcome. Preserve
+    // neither its block counter nor a response pointer to incomplete evidence.
+    this.completed.delete(key);
+    flying?.resolve(result);
+  }
+
   completeFailure(key: string, info: { retryable: boolean; code: LedgerFailureCode }): void {
     const flying = this.inFlight.get(key);
     const now = this.clock();

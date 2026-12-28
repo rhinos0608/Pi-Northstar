@@ -355,6 +355,93 @@ test('web reject-on-overflow preserved through ledged dispatch', async () => {
   assert.equal(mcpCalls(client), 0);
 });
 
+test('partial web provider result remains retryable without suppressing or blocking the repeat', async () => {
+  let braveCalls = 0;
+  let duckCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.startsWith('https://api.search.brave.com/')) {
+      braveCalls += 1;
+      return new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('duckduckgo.com')) {
+      duckCalls += 1;
+      return new Response(htmlFor('partial web'), { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    throw new Error(`unexpected fixture URL ${url}`);
+  }) as typeof globalThis.fetch;
+  const client = stubClient();
+  const execute = createWebSearchExecute(client, { BRAVE_API_KEY: 'fixture-key', PI_SEARCH_WEB_BACKENDS: 'brave,duckduckgo' }, new WebSearchLedger());
+  const args = { query: 'partial web' };
+  const first = await execute('partial-1', args, undefined);
+  const command = (first.details as { details: { northstarCommand: { outcome: string } } }).details.northstarCommand;
+  assert.equal(command.outcome, 'partial');
+  const second = await execute('partial-2', args, undefined);
+  assert.equal((second.details as { ledger?: string }).ledger, undefined, 'partial must not be reported as completed success');
+  assert.equal(braveCalls, 2, 'failed provider must be eligible for another dispatch');
+  assert.equal(duckCalls, 2);
+  assert.equal(mcpCalls(client), 0);
+});
+
+test('partial leader shares evidence with active follower while aborted subscriber stays independent', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let braveCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.startsWith('https://api.search.brave.com/')) {
+      braveCalls += 1;
+      await gate;
+      return new Response('{}', { status: 503 });
+    }
+    if (url.includes('duckduckgo.com')) {
+      return new Response(htmlFor('partial sharing'), { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    throw new Error(`unexpected fixture URL ${url}`);
+  }) as typeof globalThis.fetch;
+  const client = stubClient();
+  const execute = createWebSearchExecute(client, { BRAVE_API_KEY: 'fixture-key', PI_SEARCH_WEB_BACKENDS: 'brave,duckduckgo' }, new WebSearchLedger());
+  const args = { query: 'partial sharing' };
+  const leader = execute('partial-leader', args, undefined);
+  const follower = execute('partial-follower', args, undefined);
+  const controller = new AbortController();
+  const cancelled = execute('partial-cancelled', args, controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled, (error: unknown) => (error as Error).name === 'AbortError');
+  release();
+  const [first, shared] = await Promise.all([leader, follower]);
+  assert.deepEqual(shared, first, 'active subscriber receives the same partial evidence');
+  assert.equal(braveCalls, 1, 'no extra provider dispatch for subscribers');
+  const repeat = await execute('partial-repeat', args, undefined);
+  assert.equal((repeat.details as { ledger?: string }).ledger, undefined);
+  assert.equal(braveCalls, 2, 'later independent call may retry incomplete acquisition');
+  assert.equal(mcpCalls(client), 0);
+});
+
+test('partial research fanout remains retryable rather than hiding failed sources', async () => {
+  let calls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calls += 1;
+    if (url.includes('en.wikipedia.org')) {
+      return new Response(JSON.stringify(['q', ['Fixture'], ['Article'], ['https://en.wikipedia.org/wiki/Fixture']]), { status: 200 });
+    }
+    return new Response('<html>gateway</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  }) as typeof globalThis.fetch;
+  const client = stubClient();
+  const execute = createWebSearchExecute(client, {}, new WebSearchLedger());
+  const args = { query: 'partial research', category: 'research', source: 'all' };
+  const first = await execute('research-partial-1', args, undefined);
+  const command = (first.details as { details: { northstarCommand: { outcome: string } } }).details.northstarCommand;
+  assert.equal(command.outcome, 'partial');
+  const firstCalls = calls;
+  assert.ok(firstCalls > 1, 'aggregate dispatched multiple specialist adapters');
+  const second = await execute('research-partial-2', args, undefined);
+  assert.equal((second.details as { ledger?: string }).ledger, undefined, 'failed sources must remain visible on repeat');
+  assert.equal(calls, firstCalls * 2, 'aggregate re-dispatches rather than suppressing a partial result');
+  assert.equal(mcpCalls(client), 0);
+});
+
 test('sole Brave 401 via Pi ledger: first failed outcome records failure, repeat is blocked', async () => {
   let braveCalls = 0;
   globalThis.fetch = (async (input: string | URL | Request) => {

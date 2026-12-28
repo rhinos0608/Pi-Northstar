@@ -266,6 +266,62 @@ interface RunLedgeredSearchParams {
   toolCallId: string;
 }
 
+type SearchSettlement =
+  | { kind: 'success'; result: AgentToolResult<unknown> }
+  | { kind: 'incomplete'; result: AgentToolResult<unknown> }
+  | { kind: 'failure'; info: { retryable: boolean; code: LedgerFailureCode } }
+  | { kind: 'cancel' };
+
+function returnedSearchCommand(result: AgentToolResult<unknown>): Record<string, unknown> | undefined {
+  const details = isRecord(result.details) ? result.details : undefined;
+  const candidate = isRecord(details?.details) ? details.details.northstarCommand : details?.northstarCommand;
+  return isRecord(candidate) ? candidate : undefined;
+}
+
+type ReturnedSearchHandler = (
+  result: AgentToolResult<unknown>,
+  command: Record<string, unknown> | undefined,
+  signal: AbortSignal | undefined,
+) => SearchSettlement;
+
+function failedReturnedSearch(
+  _result: AgentToolResult<unknown>, command: Record<string, unknown> | undefined, signal: AbortSignal | undefined,
+): SearchSettlement {
+  if (signal?.aborted) return { kind: 'cancel' };
+  return { kind: 'failure', info: ledgerFailureFromCommandError(isRecord(command?.error) ? command.error : undefined) };
+}
+
+const incompleteReturnedSearch: ReturnedSearchHandler = (result) => ({ kind: 'incomplete', result });
+const returnedSearchHandlers = new Map<unknown, ReturnedSearchHandler>([
+  ['cancelled', () => ({ kind: 'cancel' })],
+  ['failed', failedReturnedSearch],
+  ['partial', incompleteReturnedSearch],
+  ['degraded', incompleteReturnedSearch],
+]);
+
+function returnedSearchSettlement(result: AgentToolResult<unknown>, signal: AbortSignal | undefined): SearchSettlement {
+  const command = returnedSearchCommand(result);
+  return returnedSearchHandlers.get(command?.outcome)?.(result, command, signal) ?? { kind: 'success', result };
+}
+
+function thrownSearchSettlement(error: unknown, signal: AbortSignal | undefined): SearchSettlement {
+  const command = thrownCommandResult(error);
+  if (isThrownAbort(error, command, signal)) return { kind: 'cancel' };
+  if (command?.outcome === 'failed') {
+    return { kind: 'failure', info: ledgerFailureFromCommandError(command.error) };
+  }
+  return { kind: 'failure', info: classifySearchFailure(error) };
+}
+
+function settleSearchLedger(ledger: WebSearchLedger, key: string, settlement: SearchSettlement): void {
+  switch (settlement.kind) {
+    case 'success': ledger.completeSuccess(key, settlement.result); return;
+    case 'incomplete': ledger.completeIncomplete(key, settlement.result); return;
+    case 'failure': ledger.completeFailure(key, settlement.info); return;
+    case 'cancel': ledger.cancel(key); return;
+  }
+}
+
 async function runLedgeredSearch({
   client,
   env,
@@ -285,28 +341,10 @@ async function runLedgeredSearch({
   }
   try {
     const result = await callPiSearchHandler(client, route.tool, route.args, signal, route.timeout, env, toolCallId);
-    const resultDetails = isRecord(result.details) ? result.details : undefined;
-    const command = (isRecord(resultDetails?.details) ? resultDetails.details.northstarCommand : resultDetails?.northstarCommand);
-    if (isRecord(command) && (command.outcome === 'failed' || command.outcome === 'cancelled')) {
-      if (command.outcome === 'cancelled' || signal?.aborted) {
-        ledger.cancel(key);
-      } else {
-        const error = isRecord(command.error) ? command.error : undefined;
-        ledger.completeFailure(key, ledgerFailureFromCommandError(error));
-      }
-    } else {
-      ledger.completeSuccess(key, result);
-    }
+    settleSearchLedger(ledger, key, returnedSearchSettlement(result, signal));
     return result;
   } catch (error) {
-    const command = thrownCommandResult(error);
-    if (isThrownAbort(error, command, signal)) {
-      ledger.cancel(key);
-    } else if (command !== undefined && command.outcome === 'failed') {
-      ledger.completeFailure(key, ledgerFailureFromCommandError(command.error));
-    } else {
-      ledger.completeFailure(key, classifySearchFailure(error));
-    }
+    settleSearchLedger(ledger, key, thrownSearchSettlement(error, signal));
     throw error;
   }
 }
