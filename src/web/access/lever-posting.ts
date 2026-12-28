@@ -32,14 +32,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function validatePosting(payload: unknown, posting: LeverPostingUrl): PostingData {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new LeverPostingError('Lever posting response malformed');
-  const data = payload as Record<string, unknown>;
+function assertPostingIdentity(data: Record<string, unknown>, posting: LeverPostingUrl): void {
   if (typeof data.id !== 'string' || data.id.toLowerCase() !== posting.id || data.hostedUrl !== posting.url) {
     throw new LeverPostingError('Lever posting identity mismatch');
   }
-  if (typeof data.text !== 'string' || !data.text.trim()) throw new LeverPostingError('Lever posting response missing title');
-  return data as PostingData;
+}
+
+function requirePostingTitle(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new LeverPostingError('Lever posting response missing title');
+  return value;
+}
+
+function validatePosting(payload: unknown, posting: LeverPostingUrl): PostingData {
+  if (!isRecord(payload)) throw new LeverPostingError('Lever posting response malformed');
+  assertPostingIdentity(payload, posting);
+  return { ...payload, text: requirePostingTitle(payload.text) };
 }
 
 function cleanField(value: string, field: string): string {
