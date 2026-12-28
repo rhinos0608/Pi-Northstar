@@ -395,6 +395,7 @@ class LoopbackTransition {
   }
 
   private async createAndPublishAdapter(proxyUrl: string): Promise<AgentBrowserAdapter> {
+    this.checkCurrent()
     const executablePath = await (_routeSeams.resolveExecutable?.(this.env.BROWSER_EXECUTABLE_PATH) ?? resolvePreferredAgentBrowserExecutable(this.env.BROWSER_EXECUTABLE_PATH))
     this.checkCurrent()
     const adapter = (_routeSeams.createAdapter ?? ((opts) => new AgentBrowserAdapter(opts)))({
@@ -412,6 +413,7 @@ class LoopbackTransition {
   }
 
   private async navigate(adapter: AgentBrowserAdapter): Promise<BackendCallResult> {
+    this.checkCurrent()
     const result = await adapter.execute(this.args, { env: this.env, ...(this.signal ? { signal: this.signal } : {}) })
     this.checkCurrent()
     this.retain = true

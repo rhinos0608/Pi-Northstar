@@ -43,6 +43,33 @@ test('close invalidates a transition waiting for proxy start', async (t) => {
   assert.equal(closed, 1, 'unpublished proxy must be closed')
 })
 
+test('close after adapter publication prevents stale navigation and releases both resources', async (t) => {
+  await closeBrowserSession()
+  t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
+  const closeDone = deferred<void>()
+  let dispatches = 0
+  let adapterCloses = 0
+  let proxyCloses = 0
+  setBrowserRouteSeamsForTest({
+    createProxy: () => fakeProxy(async () => 'http://127.0.0.1:12345', async () => { proxyCloses++ }),
+    resolveExecutable: async () => '/fake/agent-browser',
+    createAdapter: () => {
+      // Runs after synchronous publication, before run() resumes from its await.
+      queueMicrotask(() => { void browser({ action: 'close' }, { env }).then(() => closeDone.resolve()) })
+      return {
+        execute: async () => { dispatches++; return { content: [], details: {} } },
+        close: async () => { adapterCloses++ },
+      } as unknown as AgentBrowserAdapter
+    },
+  })
+  const result = await browser(target, { env })
+  await closeDone.promise
+  assert.equal(result.failureCategory, 'domain-blocked')
+  assert.equal(dispatches, 0, 'closed transition must not dispatch navigation')
+  assert.equal(adapterCloses, 1)
+  assert.equal(proxyCloses, 1)
+})
+
 test('ordinary calls cannot access user Chrome or create a normal adapter while loopback resolution is pending', async (t) => {
   await closeBrowserSession()
   t.after(async () => { setBrowserRouteSeamsForTest(); resetUserChromeForTest(null); await closeBrowserSession() })
