@@ -82,7 +82,9 @@ test('TTL, config rotations, and regressions preserve honest last-working eviden
   assert.equal(failure.code, 'rate_limited');
   assert.equal(failure.lastWorkingAt, first.checkedAt);
   assert.doesNotMatch(JSON.stringify(failure), /sensitive exception|private-token/);
+  now += 60_000;
   assert.equal(fresh(await monitor.check(request, env)).regression, true);
+  now += 60_000;
   fail = false;
   assert.equal(fresh(await monitor.check(request, env)).recovered, true);
   fail = true;
@@ -126,6 +128,35 @@ test('positive fallback is degraded; failed sibling identities require known reg
   assert.doesNotMatch(JSON.stringify(fallback), /secret-unknown|private-query|fake-key|secret-reason/);
 });
 
+test('working baseline advances while degraded but preserves healthy evidence across repeated regressions', async () => {
+  let now = 100;
+  let partial = true;
+  const monitor = new ReachHealthMonitor(async () => result('v2ex', 'get_community', 'v2ex-api-v2', [entity], partial), () => now);
+  const first = fresh(await monitor.check(request, env));
+  assert.equal(first.status, 'degraded');
+  assert.equal(first.lastWorkingAt, 100);
+  assert.equal(first.regression, false);
+  now = 200;
+  assert.equal(fresh(await monitor.check(request, env)).lastWorkingAt, 200);
+  partial = false;
+  now = 300;
+  const healthy = fresh(await monitor.check(request, env));
+  assert.equal(healthy.recovered, false);
+  assert.equal(healthy.lastWorkingAt, 300);
+  partial = true;
+  now = 400;
+  const regression = fresh(await monitor.check(request, env));
+  assert.equal(regression.regression, true);
+  assert.equal(regression.lastWorkingAt, 300);
+  now = 500;
+  assert.equal(fresh(await monitor.check(request, env)).lastWorkingAt, 300);
+  partial = false;
+  now = 600;
+  const recovered = fresh(await monitor.check(request, env));
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.lastWorkingAt, 600);
+});
+
 test('cancellation does not overwrite prior health; identical concurrent live checks cannot overlap', async () => {
   let started = 0;
   let wait = false;
@@ -145,6 +176,17 @@ test('cancellation does not overwrite prior health; identical concurrent live ch
   assert.deepEqual(monitor.snapshots('v2ex', request.action, env)[0], previous);
 });
 
+test('cancellation before dispatch does not call the runner or record health', async () => {
+  let calls = 0;
+  const monitor = new ReachHealthMonitor(async () => { ++calls; return result(); });
+  const controller = new AbortController();
+  const pending = monitor.check(request, env, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, /cancelled/);
+  assert.equal(calls, 0);
+  assert.equal(monitor.snapshots('v2ex', request.action, env)[0]?.freshness, 'not_checked');
+});
+
 test('timeout is recorded separately from user abort; in-flight configuration change discards response', async () => {
   const monitor = new ReachHealthMonitor(async (_tool, _args, _env, signal) => {
     await sleep(300, undefined, { signal });
@@ -155,6 +197,128 @@ test('timeout is recorded separately from user abort; in-flight configuration ch
   const changed = new ReachHealthMonitor(async () => { mutable.V2EX_PAT = 'second'; return result(); });
   await assert.rejects(() => changed.check(request, mutable), /configuration changed/);
   assert.equal(changed.snapshots('v2ex', request.action, mutable)[0]?.freshness, 'not_checked');
+});
+
+test('caller abort coincident with deadline wins without recording a timeout', async () => {
+  const controller = new AbortController();
+  let finish: ((value: ReturnType<typeof result>) => void) | undefined;
+  const monitor = new ReachHealthMonitor((_tool, _args, _env, signal) => {
+    signal.addEventListener('abort', () => controller.abort(), { once: true });
+    return new Promise(resolve => { finish = resolve; });
+  }, Date.now, 15);
+  const pending = monitor.check(request, env, controller.signal);
+  try {
+    await assert.rejects(pending, /cancelled/);
+    assert.equal(monitor.snapshots('v2ex', request.action, env)[0]?.freshness, 'not_checked');
+    await assert.rejects(() => monitor.check(request, env), /in progress/);
+  } finally {
+    finish?.(result());
+  }
+});
+
+test('non-cooperative runner cannot defeat deadline or cancellation and remains single-flight until settled', async () => {
+  let finish: ((value: ReturnType<typeof result>) => void) | undefined;
+  let calls = 0;
+  const monitor = new ReachHealthMonitor(() => {
+    ++calls;
+    return new Promise(resolve => { finish = resolve; });
+  }, Date.now, 15);
+  const pendingTimeout = monitor.check(request, env);
+  const settled = await Promise.race([pendingTimeout.then(() => true), sleep(80).then(() => false)]);
+  if (!settled) finish!(result()); // Release the test runner on a red deadline assertion.
+  assert.equal(settled, true, 'check must return by its deadline even if the runner ignores abort');
+  const timeout = fresh(await pendingTimeout);
+  assert.equal(timeout.code, 'timeout');
+  await assert.rejects(() => monitor.check(request, env), /in progress/);
+  assert.equal(calls, 1);
+  finish!(result());
+  await sleep(0);
+  assert.deepEqual(fresh(monitor.snapshots('v2ex', request.action, env)[0]!), timeout);
+
+  const controller = new AbortController();
+  const pending = monitor.check(request, env, controller.signal);
+  await sleep(0); // This branch exercises cancellation after dispatch.
+  assert.equal(calls, 2);
+  controller.abort();
+  const cancelled = await Promise.race([pending.then(() => true, () => true), sleep(80).then(() => false)]);
+  if (!cancelled) finish!(result());
+  assert.equal(cancelled, true, 'user cancellation must return even if the runner ignores abort');
+  await assert.rejects(pending, /cancelled/);
+  await assert.rejects(() => monitor.check(request, env), /in progress/);
+  finish!(result());
+  await sleep(0);
+  assert.equal(calls, 2);
+  assert.deepEqual(fresh(monitor.snapshots('v2ex', request.action, env)[0]!), timeout);
+});
+
+test('single-flight ownership spans typed rate-limit settlement through observation commit', async () => {
+  let finish!: (error: unknown) => void;
+  let calls = 0;
+  let triggerSecond = false;
+  let secondCheck: Promise<unknown> | undefined;
+  const monitor = new ReachHealthMonitor(() => {
+    ++calls;
+    return new Promise((_resolve, reject) => { finish = reject; });
+  }, () => {
+    if (triggerSecond) {
+      triggerSecond = false;
+      secondCheck = monitor.check(request, env);
+    }
+    return 100;
+  });
+  const first = monitor.check(request, env);
+  await Promise.resolve();
+  await Promise.resolve();
+  triggerSecond = true;
+  finish(new SocialError('rate_limited', 'upstream secret', { backend: 'v2ex-api-v2' }));
+  await first;
+  assert.ok(secondCheck);
+  await assert.rejects(secondCheck, /in progress/);
+  assert.equal(calls, 1);
+  assert.equal(fresh(monitor.snapshots('v2ex', request.action, env)[0]!).cooldownUntil, 60_100);
+});
+
+test('typed rate-limit pressure sets a visible per-action cooldown that expires or resets on config rotation', async () => {
+  let now = 100;
+  let calls = 0;
+  const monitor = new ReachHealthMonitor(async () => {
+    ++calls;
+    throw new SocialError('rate_limited', 'upstream secret', { backend: 'v2ex-api-v2' });
+  }, () => now);
+  const first = fresh(await monitor.check(request, env));
+  assert.equal(first.cooldownUntil, 60_100);
+  await assert.rejects(() => monitor.check(request, env), /cooldown.*60100/);
+  assert.equal(calls, 1);
+  assert.equal(fresh(monitor.snapshots('v2ex', request.action, env)[0]!).cooldownUntil, 60_100);
+  now = 60_100;
+  await monitor.check(request, env);
+  assert.equal(calls, 2);
+  now = 60_101;
+  const rotated = { V2EX_PAT: 'rotated-canary' };
+  assert.equal(monitor.snapshots('v2ex', request.action, rotated)[0]?.freshness, 'stale');
+  await monitor.check(request, rotated);
+  assert.equal(calls, 3);
+});
+
+test('fixed public V2EX profile exercises the registered legacy worker and rejects malformed upstream data', async () => {
+  assert.ok(reachCheckChoices().includes('v2ex get_profile'));
+  const urls: string[] = [];
+  let payload: unknown = { username: 'Livid', tagline: 'unretained profile content' };
+  const worker = createV2exWorker({ env: {}, fetchJson: async (url) => {
+    urls.push(url);
+    return payload;
+  } });
+  const monitor = new ReachHealthMonitor((_tool, args, config, signal) => executeSocial(args, { env: config, workers: { v2ex: worker }, signal }));
+  const first = fresh(await monitor.check(parseReachCheck('v2ex get_profile'), {}));
+  assert.equal(first.status, 'healthy');
+  assert.equal(first.backend, 'v2ex-legacy-api');
+  assert.deepEqual(urls, ['https://www.v2ex.com/api/members/show.json?username=Livid']);
+  assert.doesNotMatch(JSON.stringify(first), /Livid|unretained profile content/);
+  payload = { invalid: true };
+  const malformed = fresh(await monitor.check(parseReachCheck('v2ex get_profile'), {}));
+  assert.equal(malformed.status, 'failed');
+  assert.notEqual(malformed.code, undefined);
+  assert.equal(urls.length, 2);
 });
 
 test('real V2EX worker plan, normalization and envelope validate a typed empty notifications response', async () => {
@@ -211,6 +375,7 @@ test('real registered slash command lists checks, runs only named action and exp
     try {
       await check.handler('', ctx);
       assert.match(text, /v2ex get_community/);
+      assert.match(text, /v2ex get_profile/);
       assert.equal(reachHealth.snapshots('v2ex', 'get_community', {})[0]?.freshness, 'not_checked');
       await check.handler('v2ex get_community', ctx);
       assert.match(text, /authentication_required/);
@@ -233,5 +398,6 @@ test('exhausted real V2EX worker retains the safe per-backend failure code, not 
   assert.equal(observation.status, 'failed');
   assert.equal(observation.code, 'backend_unavailable');
   assert.deepEqual(observation.attempts, [{ backend: 'v2ex-api-v2', stage: 'execute', outcome: 'retryable_failure', code: 'rate_limited' }]);
+  assert.ok(observation.cooldownUntil && observation.cooldownUntil > observation.checkedAt);
   assert.doesNotMatch(JSON.stringify(observation), /fake secret diagnostic|secret-canary/);
 });
