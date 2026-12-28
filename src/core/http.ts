@@ -34,6 +34,34 @@ export async function fetchText(url: string, headersOrSignal: Record<string, str
   return safeResponseText(response, url);
 }
 
+interface RedirectHop {
+  url: string;
+  headers: Record<string, string>;
+}
+
+async function admitRedirectHop(
+  current: RedirectHop,
+  response: Response,
+  originalUrl: string,
+  redirectCount: number,
+  maxRedirects: number,
+  dnsSignal: AbortSignal,
+  lookup?: DnsLookup,
+  beforeRedirect?: (target: string) => void,
+): Promise<RedirectHop> {
+  if (redirectCount >= maxRedirects) throw new Error(`Too many redirects for ${originalUrl}`);
+  const location = response.headers.get('location');
+  if (!location) throw new Error(`Redirect without Location header for ${current.url}`);
+  const nextUrl = validatePublicHttpUrl(new URL(location, current.url).href);
+  beforeRedirect?.(nextUrl);
+  const headers = new URL(nextUrl).origin !== new URL(current.url).origin
+    ? stripCredentialHeaders(current.headers)
+    : current.headers;
+  // DNS preflight every hop: static literal checks do not admit hostname answers.
+  await resolvePublicHostname(new URL(nextUrl).hostname, dnsSignal, lookup);
+  return { url: nextUrl, headers };
+}
+
 /**
  * Fetch with manual redirect handling so each hop's target gets static
  * validation plus DNS preflight (prevents SSRF via redirect chains to
@@ -47,7 +75,7 @@ async function fetchFollowingRedirects(url: string, headersOrSignal: Record<stri
   // that guard non-helper paths (e.g. the Scrapling bridge in
   // fetchReadablePage) stay; helper-path duplicates are harmless.
   // Residual TOCTOU remains (fetch resolves independently); container egress stays outer boundary.
-  let currentUrl = validatePublicHttpUrl(url);
+  const initialUrl = validatePublicHttpUrl(url);
   // A pre-aborted signal dispatches nothing, so there is nothing to preflight:
   // skip straight to fetch and let it surface AbortError as before (keeps
   // caller abort semantics and dispatch counting unchanged).
@@ -55,28 +83,14 @@ async function fetchFollowingRedirects(url: string, headersOrSignal: Record<stri
   // timeout signal from timeoutMs so DNS preflight cannot outlive the fetch.
   const dnsSignal = composeSignal(effectiveSignal, timeoutMs);
   if (!effectiveSignal?.aborted) {
-    await resolvePublicHostname(new URL(currentUrl).hostname, dnsSignal, lookup);
+    await resolvePublicHostname(new URL(initialUrl).hostname, dnsSignal, lookup);
   }
-  // Credential-class headers must never ride a cross-origin hop: a compromised
-  // upstream redirect target would otherwise exfiltrate API keys/cookies.
-  // Same-origin hops keep headers (session cookies stay functional).
-  let hopHeaders: Record<string, string> = { ...headers };
+  // Credential-class headers are stripped cumulatively on cross-origin hops.
+  let current: RedirectHop = { url: initialUrl, headers: { ...headers } };
   for (let hop = 0; ; hop++) {
-    const response = await fetch(currentUrl, fetchInit(hopHeaders, effectiveSignal, timeoutMs, 'manual'));
+    const response = await fetch(current.url, fetchInit(current.headers, effectiveSignal, timeoutMs, 'manual'));
     if (response.status < 300 || response.status >= 400) return response;
-    if (hop >= maxRedirects) throw new Error(`Too many redirects for ${url}`);
-    const location = response.headers.get('location');
-    if (!location) throw new Error(`Redirect without Location header for ${currentUrl}`);
-    const nextUrl = validatePublicHttpUrl(new URL(location, currentUrl).href);
-    beforeRedirect?.(nextUrl);
-    if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
-      hopHeaders = stripCredentialHeaders(hopHeaders);
-    }
-    // DNS preflight every hop: static literal check above is not enough —
-    // a redirect hostname can resolve to private/reserved space. Fail closed.
-    // Residual TOCTOU remains (fetch resolves independently); container egress stays outer boundary.
-    await resolvePublicHostname(new URL(nextUrl).hostname, dnsSignal, lookup);
-    currentUrl = nextUrl;
+    current = await admitRedirectHop(current, response, url, hop, maxRedirects, dnsSignal, lookup, beforeRedirect);
   }
 }
 
