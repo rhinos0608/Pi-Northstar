@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { ScraplingBridge, type ScraplingBridgeOptions } from '../../../src/web/access/scrapling-bridge.js';
+import { assertNotLeverPostingRedirect } from '../../../src/web/access/lever-posting.js';
 
 // ── Mock infrastructure ──
 
@@ -525,6 +526,26 @@ test('fetch(): fallbacks to fetchText when disabled via env', async () => {
 // ---------------------------------------------------------------------------
 // Constructor options
 // ---------------------------------------------------------------------------
+
+test('disabled bridge fallback blocks a named Lever redirect before the second HTTP visit', async () => {
+  const originalFetch = globalThis.fetch;
+  const visits: string[] = [];
+  globalThis.fetch = async (input: string | URL | Request) => {
+    visits.push(String(input));
+    return new Response('', { status: 302, headers: { location: 'https://jobs.lever.co/fictional-board/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' } });
+  };
+  const bridge = createBridge({
+    env: { PI_SEARCH_SCRAPLING_ENABLED: '0' },
+    beforeRedirect: assertNotLeverPostingRedirect,
+  });
+  try {
+    await assert.rejects(() => bridge.fetch('https://example.org/redirect'), /Lever posting redirect rejected/);
+    assert.deepEqual(visits, ['https://example.org/redirect']);
+  } finally {
+    await bridge.close();
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('constructor applies custom pythonPath and timeout', () => {
   const bridge = new ScraplingBridge({

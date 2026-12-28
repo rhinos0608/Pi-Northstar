@@ -41,6 +41,7 @@ import { chunkText as chunkTextSmart } from '../search/chunker.js';
 import { VectorIndex } from '../search/vector-index.js';
 import { acquireSearchEmbeddings, type SearchEmbeddingProvider } from '../sidecar/embedding-provider.js';
 import { ScraplingBridge } from './access/scrapling-bridge.js';
+import { assertNotLeverPostingRedirect } from './access/lever-posting.js';
 import { extractLinksFromHtml } from './access/link-extraction.js';
 import { diffbotConfigured, searchDiffbot } from '../diffbot/diffbot-search.js';
 import { createAnalyzeBudget, type AnalyzeBudget } from '../diffbot/diffbot-extract.js';
@@ -868,6 +869,7 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.env?.PI_SEARCH_SCRAPLING_PROXY ? { proxy: options.env.PI_SEARCH_SCRAPLING_PROXY } : {}),
       ...(options.lookup ? { lookup: options.lookup } : {}),
+      beforeRedirect: assertNotLeverPostingRedirect,
     });
     const health = await bridge.health();
     if (!health.available) {

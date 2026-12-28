@@ -159,6 +159,8 @@ export interface ScraplingBridgeOptions {
   signal?: AbortSignal;
   extractLinks?: boolean;
   lookup?: DnsLookup;
+  /** Caller policy applied to each plain-HTTP redirect hop in fallback mode. */
+  beforeRedirect?: (target: string) => void;
 }
 
 export interface ScraplingFetchResult {
@@ -196,6 +198,7 @@ export class ScraplingBridge {
   private readonly _env: Record<string, string | undefined>;
   private readonly _signal: AbortSignal | undefined;
   private readonly _lookup: DnsLookup | undefined;
+  private readonly _beforeRedirect: ((target: string) => void) | undefined;
   private readonly _spawn: typeof spawn;
   private readonly _fetchTextFallback: typeof realFetchText;
 
@@ -236,6 +239,7 @@ export class ScraplingBridge {
 
     this._signal = options?.signal;
     this._lookup = options?.lookup;
+    this._beforeRedirect = options?.beforeRedirect;
     this._spawn = (options as Record<string, unknown>)?._spawn as typeof spawn | undefined ?? spawn;
     this._fetchTextFallback = (options as Record<string, unknown>)?._fetchText as typeof realFetchText | undefined ?? realFetchText;
 
@@ -674,7 +678,7 @@ export class ScraplingBridge {
   }
 
   private async fallbackFetch(url: string): Promise<ScraplingFetchResult> {
-    const content = await this._fetchTextFallback(url);
+    const content = await this._fetchTextFallback(url, {}, this._signal, undefined, this._lookup, this._beforeRedirect);
     return { url, title: '', content };
   }
 

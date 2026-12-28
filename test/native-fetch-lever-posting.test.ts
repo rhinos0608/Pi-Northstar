@@ -204,6 +204,26 @@ test('generic fetch.read refuses a redirect to a named Lever posting before the 
   }
 });
 
+test('registered fetch.read blocks named Lever redirect in disabled Scrapling fallback before second request', async () => {
+  const originalFetch = globalThis.fetch;
+  const visits: string[] = [];
+  globalThis.fetch = async (input: string | URL | Request) => {
+    visits.push(String(input));
+    return new Response('', { status: 302, headers: { location: hosted } });
+  };
+  try {
+    await assert.rejects(
+      () => callRegisteredTool('fetch', { url: 'https://example.org/redirect' }, {
+        env: { PI_SEARCH_SCRAPLING_ENABLED: '0' }, lookup,
+      }),
+      (error: Error & { code?: string }) => error.code === 'invalid_input',
+    );
+    assert.deepEqual(visits, ['https://example.org/redirect']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('fetch.read blocks DNS-private API destination before transport; non-Lever URL stays generic', async () => {
   const visits: string[] = [];
   const privateOptions = { env: {}, lookup: async () => [{ address: '127.0.0.1', family: 4 as const }], rawFetchImpl: fetchWith(json(fixture), visits) as typeof fetch };
