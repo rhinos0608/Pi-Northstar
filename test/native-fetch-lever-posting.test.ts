@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { agenticBrowse, dispatchFetch } from '../src/native-fetch.js';
 import { callNativeTool as callRegisteredTool } from '../src/native-tools.js';
 import { parseLeverPostingUrl } from '../src/web/access/lever-posting-url.js';
+import { semanticCrawl } from '../src/web/web.js';
 
 // Exercise the fetch.read executor directly: the command wrapper does not expose the HTTP fixture seam.
 const callNativeTool = (_name: string, args: Record<string, unknown>, options: Parameters<typeof dispatchFetch>[1]) => dispatchFetch(args, options);
@@ -143,7 +144,7 @@ test('fetch.read rejects mismatched identity, redirect and invalid JSON without 
   assert.ok(visits.every((url) => url === api));
 });
 
-test('registered ranked fetch.read preserves terminal Lever redirect rejection after one HTTP visit', async () => {
+test('registered ranked fetch.read preserves terminal Lever rejection with one HTTP visit', async () => {
   const originalFetch = globalThis.fetch;
   const visits: string[] = [];
   globalThis.fetch = async (input: string | URL | Request) => {
@@ -152,7 +153,29 @@ test('registered ranked fetch.read preserves terminal Lever redirect rejection a
   };
   try {
     await assert.rejects(
-      () => callRegisteredTool('fetch', { url: 'https://example.org/page', query: 'engineering' }, { env: { PI_SEARCH_EMBEDDING_ENABLED: '0' }, lookup }),
+      () => callRegisteredTool('fetch', { url: 'https://example.org/page', query: 'engineering' }, {
+        env: { PI_SEARCH_EMBEDDING_ENABLED: '0' }, lookup,
+      }),
+      (error: Error & { code?: string }) => error.code === 'invalid_input',
+    );
+    assert.deepEqual(visits, ['https://example.org/page']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('BFS crawl loop preserves terminal Lever rejection after one HTTP visit', async () => {
+  const originalFetch = globalThis.fetch;
+  const visits: string[] = [];
+  globalThis.fetch = async (input: string | URL | Request) => {
+    visits.push(String(input));
+    return new Response('', { status: 302, headers: { location: hosted } });
+  };
+  try {
+    await assert.rejects(
+      () => semanticCrawl({ source: { type: 'url', url: 'https://example.org/page' }, query: 'engineering', followLinks: true }, {
+        env: { PI_SEARCH_EMBEDDING_ENABLED: '0', PI_SEARCH_SCRAPLING_ENABLED: '0' }, lookup,
+      }),
       (error: Error & { code?: string }) => error.code === 'invalid_input',
     );
     assert.deepEqual(visits, ['https://example.org/page']);
