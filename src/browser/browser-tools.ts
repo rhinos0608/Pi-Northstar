@@ -457,7 +457,10 @@ class LoopbackTransition {
 
   private claimProxyForCleanup(): LoopbackProxy | null {
     if (!this.proxy || (this.proxyPublished && _loopbackProxy !== this.proxy)) return null
-    if (this.proxyPublished) _loopbackProxy = null
+    if (this.proxyPublished) {
+      _loopbackProxy = null
+      if (_loopbackPolicy === this.policy) _loopbackPolicy = null
+    }
     return this.proxy
   }
 

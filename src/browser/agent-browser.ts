@@ -410,8 +410,13 @@ export class AgentBrowserAdapter {
     // it was pending. Do not allocate a runtime or dispatch after that boundary.
     if (this._closed) throw new Error('Session closed');
     if (!this.session.runtimeRoot) {
+      const ownsRuntimeRoot = options.runtimeRoot === undefined;
       const root = options.runtimeRoot ?? await createRuntimeRoot();
-      this._ownsRuntimeRoot = options.runtimeRoot === undefined;
+      if (this._closed) {
+        if (ownsRuntimeRoot) await cleanupRuntimeRoot(root);
+        throw new Error('Session closed');
+      }
+      this._ownsRuntimeRoot = ownsRuntimeRoot;
       this.session = {
         runtimeRoot: root,
         namespace: generateNamespace(),
