@@ -41,7 +41,7 @@ function resolveLeverHost(hostname: string): keyof typeof HOSTS | undefined {
 }
 
 function assertUndecoratedLeverUrl(url: URL): void {
-  if (url.username || url.password || url.hash) {
+  if ([url.username, url.password, url.hash].some(Boolean)) {
     throw new LeverPostingError('Unsupported Lever posting URL', 'invalid_input');
   }
 }

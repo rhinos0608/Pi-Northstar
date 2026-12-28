@@ -180,20 +180,43 @@ export interface ScraplingHealthStatus {
   error?: string;
 }
 
+type ResolvedScraplingOptions = {
+  pythonPath: string;
+  fetcher: 'fetcher' | 'dynamic' | 'stealthy';
+  solveCloudflare: boolean;
+  proxy: string | undefined;
+  fetchTimeout: number;
+  extractLinks: boolean;
+};
+
+function isScraplingEnabled(env: Record<string, string | undefined>): boolean {
+  return !['0', 'false', ''].includes(env.PI_SEARCH_SCRAPLING_ENABLED ?? '1');
+}
+
+function resolveScraplingOptions(options: ScraplingBridgeOptions | undefined, env: Record<string, string | undefined>): ResolvedScraplingOptions {
+  const envFetcher = env.PI_SEARCH_SCRAPLING_FETCHER;
+  const validFetcher = envFetcher === 'fetcher' || envFetcher === 'dynamic' || envFetcher === 'stealthy'
+    ? envFetcher
+    : undefined;
+  const envSolve = env.PI_SEARCH_SCRAPLING_SOLVE_CLOUDFLARE;
+  return {
+    pythonPath: options?.pythonPath ?? env.PI_SEARCH_SCRAPLING_PYTHON_PATH ?? DEFAULT_PYTHON_PATH,
+    fetcher: options?.fetcher ?? validFetcher ?? 'stealthy',
+    solveCloudflare: options?.solveCloudflare ?? !(envSolve === '0' || envSolve === 'false'),
+    proxy: options?.proxy ?? env.PI_SEARCH_SCRAPLING_PROXY ?? undefined,
+    fetchTimeout: options?.fetchTimeout ?? DEFAULT_FETCH_TIMEOUT_MS,
+    extractLinks: options?.extractLinks ?? false,
+  };
+
+}
+
 // ── ScraplingBridge ──
 
 export class ScraplingBridge {
   private static _scriptDir: string | undefined;
   private static _scriptPath: string | undefined;
 
-  private readonly options: {
-    pythonPath: string;
-    fetcher: 'fetcher' | 'dynamic' | 'stealthy';
-    solveCloudflare: boolean;
-    proxy: string | undefined;
-    fetchTimeout: number;
-    extractLinks: boolean;
-  };
+  private readonly options: ResolvedScraplingOptions;
   private readonly _enabled: boolean;
   private readonly _env: Record<string, string | undefined>;
   private readonly _signal: AbortSignal | undefined;
@@ -219,23 +242,8 @@ export class ScraplingBridge {
   constructor(options?: ScraplingBridgeOptions) {
     const env = options?.env ?? process.env;
     this._env = env;
-    // Auto-detect: always enabled unless explicitly disabled
-    const envEnabled = env.PI_SEARCH_SCRAPLING_ENABLED;
-    this._enabled = envEnabled === undefined || (envEnabled !== '0' && envEnabled !== 'false' && envEnabled !== '');
-
-    const envFetcher = env.PI_SEARCH_SCRAPLING_FETCHER;
-    const validFetcher = envFetcher === 'fetcher' || envFetcher === 'dynamic' || envFetcher === 'stealthy'
-      ? envFetcher
-      : undefined;
-    const envSolve = env.PI_SEARCH_SCRAPLING_SOLVE_CLOUDFLARE;
-    this.options = {
-      pythonPath: options?.pythonPath ?? env.PI_SEARCH_SCRAPLING_PYTHON_PATH ?? DEFAULT_PYTHON_PATH,
-      fetcher: options?.fetcher ?? validFetcher ?? 'stealthy',
-      solveCloudflare: options?.solveCloudflare ?? !(envSolve === '0' || envSolve === 'false'),
-      proxy: options?.proxy ?? env.PI_SEARCH_SCRAPLING_PROXY ?? undefined,
-      fetchTimeout: options?.fetchTimeout ?? DEFAULT_FETCH_TIMEOUT_MS,
-      extractLinks: options?.extractLinks ?? false,
-    };
+    this._enabled = isScraplingEnabled(env);
+    this.options = resolveScraplingOptions(options, env);
 
     this._signal = options?.signal;
     this._lookup = options?.lookup;
@@ -243,21 +251,25 @@ export class ScraplingBridge {
     this._spawn = (options as Record<string, unknown>)?._spawn as typeof spawn | undefined ?? spawn;
     this._fetchTextFallback = (options as Record<string, unknown>)?._fetchText as typeof realFetchText | undefined ?? realFetchText;
 
-    if (this._signal) {
-      if (this._signal.aborted) {
-        this._closed = true;
-      } else {
-        this._signal.addEventListener('abort', () => {
-          if (this._pendingReject) {
-            const reject = this._pendingReject;
-            this._pendingResolve = null;
-            this._pendingReject = null;
-            reject(new DOMException('Aborted', 'AbortError'));
-          }
-          this.close().catch(() => { /* swallow */ });
-        }, { once: true });
-      }
+    this.bindAbortSignal();
+  }
+
+  private bindAbortSignal(): void {
+    const signal = this._signal;
+    if (!signal) return;
+    if (signal.aborted) {
+      this._closed = true;
+      return;
     }
+    signal.addEventListener('abort', () => {
+      if (this._pendingReject) {
+        const reject = this._pendingReject;
+        this._pendingResolve = null;
+        this._pendingReject = null;
+        reject(new DOMException('Aborted', 'AbortError'));
+      }
+      this.close().catch(() => { /* swallow */ });
+    }, { once: true });
   }
 
   // ── Public API ──

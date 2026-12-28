@@ -144,7 +144,8 @@ test('fetch.read rejects mismatched identity, redirect and invalid JSON without 
   assert.ok(visits.every((url) => url === api));
 });
 
-test('registered ranked fetch.read preserves terminal Lever rejection with one HTTP visit', async () => {
+/** A terminal named posting redirect may never reach the next HTTP hop. */
+async function assertTerminalRedirect(sourceUrl: string, dispatch: () => Promise<unknown>): Promise<void> {
   const originalFetch = globalThis.fetch;
   const visits: string[] = [];
   globalThis.fetch = async (input: string | URL | Request) => {
@@ -152,36 +153,25 @@ test('registered ranked fetch.read preserves terminal Lever rejection with one H
     return new Response('', { status: 302, headers: { location: hosted } });
   };
   try {
-    await assert.rejects(
-      () => callRegisteredTool('fetch', { url: 'https://example.org/page', query: 'engineering' }, {
-        env: { PI_SEARCH_EMBEDDING_ENABLED: '0' }, lookup,
-      }),
-      (error: Error & { code?: string }) => error.code === 'invalid_input',
-    );
-    assert.deepEqual(visits, ['https://example.org/page']);
+    await assert.rejects(dispatch, (error: Error & { code?: string }) => error.code === 'invalid_input');
+    assert.deepEqual(visits, [sourceUrl]);
   } finally {
     globalThis.fetch = originalFetch;
   }
+}
+
+test('registered ranked fetch.read preserves terminal Lever rejection with one HTTP visit', async () => {
+  const url = 'https://example.org/page';
+  await assertTerminalRedirect(url, () => callRegisteredTool('fetch', { url, query: 'engineering' }, {
+    env: { PI_SEARCH_EMBEDDING_ENABLED: '0' }, lookup,
+  }));
 });
 
 test('BFS crawl loop preserves terminal Lever rejection after one HTTP visit', async () => {
-  const originalFetch = globalThis.fetch;
-  const visits: string[] = [];
-  globalThis.fetch = async (input: string | URL | Request) => {
-    visits.push(String(input));
-    return new Response('', { status: 302, headers: { location: hosted } });
-  };
-  try {
-    await assert.rejects(
-      () => semanticCrawl({ source: { type: 'url', url: 'https://example.org/page' }, query: 'engineering', followLinks: true }, {
-        env: { PI_SEARCH_EMBEDDING_ENABLED: '0', PI_SEARCH_SCRAPLING_ENABLED: '0' }, lookup,
-      }),
-      (error: Error & { code?: string }) => error.code === 'invalid_input',
-    );
-    assert.deepEqual(visits, ['https://example.org/page']);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const url = 'https://example.org/page';
+  await assertTerminalRedirect(url, () => semanticCrawl({ source: { type: 'url', url }, query: 'engineering', followLinks: true }, {
+    env: { PI_SEARCH_EMBEDDING_ENABLED: '0', PI_SEARCH_SCRAPLING_ENABLED: '0' }, lookup,
+  }));
 });
 
 test('registered fetch.read handler preserves named API provenance with fictional fixture', async () => {
@@ -228,41 +218,15 @@ test('registered fetch.read refuses named Lever posting and apply redirect targe
 });
 
 test('generic fetch.read refuses a redirect to a named Lever posting before the second request', async () => {
-  const originalFetch = globalThis.fetch;
-  const visits: string[] = [];
-  globalThis.fetch = async (input: string | URL | Request) => {
-    visits.push(String(input));
-    return new Response('', { status: 302, headers: { location: hosted } });
-  };
-  try {
-    await assert.rejects(
-      () => callRegisteredTool('fetch', { url: 'https://example.org/redirect' }, { env: {}, lookup }),
-      (error: Error & { code?: string }) => error.code === 'invalid_input',
-    );
-    assert.deepEqual(visits, ['https://example.org/redirect']);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const url = 'https://example.org/redirect';
+  await assertTerminalRedirect(url, () => callRegisteredTool('fetch', { url }, { env: {}, lookup }));
 });
 
 test('registered fetch.read blocks named Lever redirect in disabled Scrapling fallback before second request', async () => {
-  const originalFetch = globalThis.fetch;
-  const visits: string[] = [];
-  globalThis.fetch = async (input: string | URL | Request) => {
-    visits.push(String(input));
-    return new Response('', { status: 302, headers: { location: hosted } });
-  };
-  try {
-    await assert.rejects(
-      () => callRegisteredTool('fetch', { url: 'https://example.org/redirect' }, {
-        env: { PI_SEARCH_SCRAPLING_ENABLED: '0' }, lookup,
-      }),
-      (error: Error & { code?: string }) => error.code === 'invalid_input',
-    );
-    assert.deepEqual(visits, ['https://example.org/redirect']);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const url = 'https://example.org/redirect';
+  await assertTerminalRedirect(url, () => callRegisteredTool('fetch', { url }, {
+    env: { PI_SEARCH_SCRAPLING_ENABLED: '0' }, lookup,
+  }));
 });
 
 test('fetch.read blocks DNS-private API destination before transport; non-Lever URL stays generic', async () => {

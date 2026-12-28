@@ -196,7 +196,12 @@ function rejectExplicitLoginWall(page: LoginScreenPage): void {
   if (evidence.loginTitle && evidence.passwordForm) throw new ContentLoginWallError();
 }
 
-export function finalizeNativePage(input: { url: string; title: string; html: string; links?: string[] | undefined }): ReadablePage {
+interface NativePageInput extends LoginScreenPage {
+  url: string;
+  links?: string[] | undefined;
+}
+
+export function finalizeNativePage(input: NativePageInput): ReadablePage {
   rejectExplicitLoginWall(input);
   const stripped = stripHtml(input.html);
   let content = stripped;
@@ -253,39 +258,97 @@ async function fetchAuthenticatedPage(
 
 async function fetchTestPage(url: string, fetchPageText: NonNullable<FetchPageRuntime['fetchPageText']>, signal?: AbortSignal): Promise<ReadablePage> {
   const html = await fetchPageText(url, signal);
-  const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
+  const title = readHtmlTitle(html);
   rejectExplicitLoginWall({ html, title });
   return { url, title, content: stripHtml(html), rawHtml: html };
 }
 
-interface BridgeCandidate {
+interface NativeReadContext {
   url: string;
-  title: string;
-  html: string;
-  links?: string[];
+  signal: AbortSignal | undefined;
+  lookup: DnsLookup | undefined;
+  runtime: FetchPageRuntime | undefined;
 }
 
-async function readBridgeCandidate(bridge: ScraplingBridge, url: string, signal?: AbortSignal, lookup?: DnsLookup): Promise<BridgeCandidate> {
+function readHtmlTitle(html: string): string {
+  return cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
+}
+
+async function readBridgeCandidate(bridge: ScraplingBridge, context: NativeReadContext): Promise<NativePageInput> {
   // Python may already have followed redirects; these checks admit evidence,
   // but do not claim to prevent requests made inside the bridge process.
-  const result = await bridge.fetch(url);
-  const finalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
+  const result = await bridge.fetch(context.url);
+  const finalUrl = await admittedBridgeUrl(result.url, context);
   assertNotLeverPostingRedirect(finalUrl);
-  const title = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
-  rejectExplicitLoginWall({ html: result.content, title });
-  const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-  return { url: finalUrl, title, html: result.content, ...(links ? { links } : {}) };
+  const title = result.title || readHtmlTitle(result.content);
+  const candidate = { url: finalUrl, title, html: result.content };
+  rejectExplicitLoginWall(candidate);
+  return { ...candidate, links: Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined };
 }
 
-async function admittedBridgeUrl(resultUrl: unknown, url: string, signal?: AbortSignal, lookup?: DnsLookup): Promise<string> {
+async function admittedBridgeUrl(resultUrl: unknown, context: NativeReadContext): Promise<string> {
   let finalUrl: string;
   try {
-    finalUrl = typeof resultUrl === 'string' && resultUrl.trim() ? validateHttpUrl(resultUrl) : url;
+    finalUrl = typeof resultUrl === 'string' && resultUrl.trim() ? validateHttpUrl(resultUrl) : context.url;
   } catch {
     throw new Error('Scrapling bridge returned blocked URL');
   }
-  await resolvePublicHostname(new URL(finalUrl).hostname, signal, lookup);
+  await resolvePublicHostname(new URL(finalUrl).hostname, context.signal, context.lookup);
   return finalUrl;
+}
+
+/** Retain the original first failure and any Analyze-ineligible failure separately. */
+interface NativeRecoveryState {
+  hasToken: boolean;
+  primaryError?: unknown;
+  analyzeBlockedError?: unknown;
+  plain?: NativePageInput;
+}
+
+function recordNativeFailure(state: NativeRecoveryState, error: unknown, signal?: AbortSignal): void {
+  state.primaryError ??= error;
+  if (!isDiffbotFallbackEligible(error, signal)) state.analyzeBlockedError ??= error;
+}
+
+function externalRecovery(context: NativeReadContext, error?: unknown): Promise<ReadablePage | undefined> {
+  return tryExternalFetch(context.url, context.runtime?.env ?? process.env, context.signal, context.lookup, error);
+}
+
+async function attemptBridge(bridge: ScraplingBridge, context: NativeReadContext, state: NativeRecoveryState): Promise<ReadablePage | undefined> {
+  try {
+    const candidate = await readBridgeCandidate(bridge, context);
+    if (stripHtml(candidate.html).trim()) return finalizeNativePage(candidate);
+    if (!state.hasToken) {
+      const external = await externalRecovery(context);
+      return external ?? finalizeNativePage(candidate);
+    }
+  } catch (error) {
+    // Explicit admission and login failures cannot become plain-fetch success.
+    if (error instanceof LeverPostingError || error instanceof ContentLoginWallError) throw error;
+    if (state.hasToken) recordNativeFailure(state, error, context.signal);
+    // Legacy no-token path ignores a bridge failure before plain fetch.
+  }
+  return undefined;
+}
+
+async function attemptPlain(context: NativeReadContext, state: NativeRecoveryState): Promise<ReadablePage | undefined> {
+  const { url, signal, lookup } = context;
+  try {
+    const html = await fetchText(url, signal ?? {}, signal, undefined, lookup, assertNotLeverPostingRedirect);
+    state.plain = { url, title: readHtmlTitle(html), html };
+    rejectExplicitLoginWall(state.plain);
+    if (stripHtml(html).trim()) return finalizeNativePage(state.plain);
+  } catch (error) {
+    if (error instanceof LeverPostingError) throw error;
+    if (!state.hasToken) {
+      const external = await externalRecovery(context, error);
+      if (external) return external;
+      throw error;
+    }
+    recordNativeFailure(state, error, signal);
+    if (state.analyzeBlockedError) throw state.analyzeBlockedError;
+  }
+  return undefined;
 }
 
 export async function fetchReadablePage(
@@ -311,74 +374,21 @@ export async function fetchReadablePage(
   // DNS preflight: reject hostnames resolving to private/reserved IPs (matches browser path)
   await resolvePublicHostname(new URL(url).hostname, signal, lookup);
 
-  let primaryError: unknown;
-  // Analyze eligibility is tracked separately from the plain-fetch attempt:
-  // an ineligible bridge/plain failure blocks paid Analyze but never blocks
-  // a successful plain fetch. The first ineligible error is rethrown when
-  // plain fetch also fails or yields no usable content.
-  let analyzeBlockedError: unknown;
-  // No behavior without DIFFBOT_TOKEN: legacy path returns bridge/plain
-  // results directly with no eligibility gate and no second fetch.
-  const envEarly = runtime?.env ?? process.env;
-  const hasToken = Boolean(envEarly.DIFFBOT_TOKEN?.trim());
-  // Try Scrapling bridge first (if provided and enabled). Empty bridge
-  // content counts as unusable and falls through to plain fetch.
+  const context: NativeReadContext = { url, signal, lookup, runtime };
+  const state: NativeRecoveryState = { hasToken: Boolean((runtime?.env ?? process.env).DIFFBOT_TOKEN?.trim()) };
   if (bridge) {
-    try {
-      // Candidate admission (including final URL and login-wall checks) occurs
-      // before bridge content can enter the evidence path.
-      const candidate = await readBridgeCandidate(bridge, url, signal, lookup);
-      if (stripHtml(candidate.html).trim()) return finalizeNativePage(candidate);
-      if (!hasToken) {
-        // No Diffbot token: Analyze skipped, but gated external fetch
-        // still runs when the native failure is eligible.
-        const noTokenEnv = runtime?.env ?? process.env;
-        const external = await tryExternalFetch(url, noTokenEnv, signal, lookup, undefined);
-        if (external) return external;
-        return finalizeNativePage(candidate);
-      }
-    } catch (error) {
-      // Bridge final-URL admission and explicit login walls are terminal.
-      if (error instanceof LeverPostingError) throw error;
-      if (error instanceof ContentLoginWallError) throw error;
-      if (!hasToken) {
-        // Legacy no-token path: bridge errors are ignored before plain fetch;
-        // a plain-fetch failure below surfaces its own error, never this one.
-      } else {
-        primaryError ??= error;
-        if (!isDiffbotFallbackEligible(error, signal)) analyzeBlockedError ??= error;
-      }
-      // Fall through to plain fetch in all cases; Analyze eligibility is
-      // enforced after plain fetch, not here.
-    }
+    const page = await attemptBridge(bridge, context, state);
+    if (page) return page;
   }
+  const plain = await attemptPlain(context, state);
+  if (plain) return plain;
+  if (state.analyzeBlockedError) throw state.analyzeBlockedError;
+  return recoverNativePage(context, state);
+}
 
-  let plainHtml: string | undefined;
-  let plainTitle = '';
-  try {
-    const html = await fetchText(url, signal ?? {}, signal, undefined, lookup, assertNotLeverPostingRedirect);
-    const title = cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim());
-    plainHtml = html;
-    plainTitle = title;
-    rejectExplicitLoginWall({ html, title });
-    if (stripHtml(html).trim()) return finalizeNativePage({ url, title, html });
-    // Empty/unusable content: eligible for Analyze fallback (no primary error).
-  } catch (error) {
-    if (error instanceof LeverPostingError) throw error;
-    if (!hasToken) {
-      // No Diffbot token: Analyze skipped, but gated external fetch
-      // still runs when this failure is eligible (policy/size/404/410/abort fail closed inside).
-      const noTokenEnv = runtime?.env ?? process.env;
-      const external = await tryExternalFetch(url, noTokenEnv, signal, lookup, error);
-      if (external) return external;
-      throw error;
-    }
-    primaryError ??= error;
-    if (!isDiffbotFallbackEligible(error, signal)) analyzeBlockedError ??= error;
-    if (analyzeBlockedError) throw analyzeBlockedError;
-  }
-  if (analyzeBlockedError) throw analyzeBlockedError;
-
+async function recoverNativePage(context: NativeReadContext, state: NativeRecoveryState): Promise<ReadablePage> {
+  const { url, signal, lookup, runtime } = context;
+  const { primaryError } = state;
   // Diffbot Analyze-GET fallback: recoverable failures only, after
   // native/Scrapling exhaustion. No behavior without DIFFBOT_TOKEN.
   const env = runtime?.env ?? process.env;
@@ -386,14 +396,14 @@ export async function fetchReadablePage(
   if (!token) {
     // No Diffbot token: Analyze skipped, but gated external fetch still
     // runs when the native failure is eligible.
-    const external = await tryExternalFetch(url, env, signal, lookup, primaryError);
+    const external = await externalRecovery(context, primaryError);
     if (external) return external;
     if (primaryError) throw primaryError;
-    return finalizeNativePage({ url, title: plainTitle, html: plainHtml ?? '' });
+    return finalizeNativePage(state.plain ?? { url, title: '', html: '' });
   }
   const budget = runtime?.fallbackBudget ?? createAnalyzeBudget(undefined, env);
   if (budget.remaining <= 0) {
-    const external = await tryExternalFetch(url, env, signal, lookup, primaryError);
+    const external = await externalRecovery(context, primaryError);
     if (external) return external;
     if (primaryError) throw primaryError;
     return { url, title: '', content: '', rawHtml: '' };
@@ -418,7 +428,7 @@ export async function fetchReadablePage(
       ...(safePrimary !== undefined ? { primaryError: safePrimary } : {}),
     };
   } catch {
-    const external = await tryExternalFetch(url, env, signal, lookup, primaryError);
+    const external = await externalRecovery(context, primaryError);
     if (external) return external;
     if (primaryError) throw primaryError;
     throw new Error('Diffbot Analyze fallback failed and the native fetch returned no usable content');

@@ -53,17 +53,29 @@ function cleanField(value: string, field: string): string {
   return sanitizeInlineDataUris(value.slice(0, 500), `fetch.lever.${field}`).text;
 }
 
-function projectPosting(data: PostingData, base: LeverPostingObservationBase): Extract<LeverPostingObservation, { state: 'observed' }> {
-  const title = cleanField(data.text, 'title');
-  if (!title.trim()) throw new LeverPostingError('Lever posting response missing title');
-  const observation: LeverPostingObservation = { ...base, state: 'observed', title };
+const CATEGORY_FIELDS = ['location', 'commitment', 'team', 'department'] as const;
+type PostingField = typeof CATEGORY_FIELDS[number] | 'workplaceType';
+
+function projectOptionalFields(data: PostingData): Partial<Record<PostingField, string>> {
   const categories = isRecord(data.categories) ? data.categories : {};
-  for (const field of ['location', 'commitment', 'team', 'department'] as const) {
-    const value = categories[field];
-    if (typeof value === 'string' && value.trim()) observation[field] = cleanField(value, field);
+  const fields: Record<PostingField, unknown> = {
+    location: categories.location,
+    commitment: categories.commitment,
+    team: categories.team,
+    department: categories.department,
+    workplaceType: data.workplaceType,
+  };
+  const projected: Partial<Record<PostingField, string>> = {};
+  for (const field of [...CATEGORY_FIELDS, 'workplaceType'] as const) {
+    const value: unknown = fields[field];
+    if (typeof value === 'string' && value.trim()) projected[field] = cleanField(value, field);
   }
-  if (typeof data.workplaceType === 'string' && data.workplaceType.trim()) observation.workplaceType = cleanField(data.workplaceType, 'workplaceType');
-  return observation;
+  return projected;
+}
+
+function projectPosting(data: PostingData, base: LeverPostingObservationBase): Extract<LeverPostingObservation, { state: 'observed' }> {
+  const title = requirePostingTitle(cleanField(data.text, 'title'));
+  return { ...base, state: 'observed', title, ...projectOptionalFields(data) };
 }
 
 /** One anonymous bounded GET, no redirects, no page fallback and no application fields. */

@@ -786,6 +786,110 @@ export async function siteMapFetch(args: Record<string, unknown>, options: WebTo
   }, envelope);
 }
 
+async function openCrawlBridge(options: WebToolOptions, followLinks: boolean): Promise<ScraplingBridge | undefined> {
+  // Scrapling bridge for JS-rendered/Cloudflare pages (auto-detect)
+  let bridge: ScraplingBridge | undefined;
+  try {
+    bridge = new ScraplingBridge({
+      fetcher: 'stealthy',
+      solveCloudflare: true,
+      env: options.env ?? process.env,
+      ...(followLinks ? { extractLinks: true } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.env?.PI_SEARCH_SCRAPLING_PROXY ? { proxy: options.env.PI_SEARCH_SCRAPLING_PROXY } : {}),
+      ...(options.lookup ? { lookup: options.lookup } : {}),
+      beforeRedirect: assertNotLeverPostingRedirect,
+    });
+    const health = await bridge.health();
+    if (!health.available) {
+      await bridge.close();
+      bridge = undefined;
+    }
+  } catch {
+    if (bridge) await bridge.close();
+    bridge = undefined;
+  }
+
+  return bridge;
+}
+
+interface CrawlPageWork {
+  maxPages: number;
+  signal: AbortSignal | undefined;
+  fetchPage: (url: string) => Promise<ReadablePage>;
+  indexPage: (page: ReadablePage) => void;
+}
+
+interface FrontierEntry { url: string; depth: number; }
+
+/** Single queue owns normalized scheduling; only links on the initial host enter it. */
+class CrawlFrontier {
+  private readonly scheduled = new Set<string>();
+  private readonly queue: FrontierEntry[] = [];
+  private readonly rootHost: string;
+
+  constructor(seeds: string[]) {
+    this.rootHost = new URL(seeds[0]!).hostname.replace(/^www\./, '');
+    for (const seed of seeds) this.schedule(seed, 0);
+  }
+
+  private schedule(url: string, depth: number): void {
+    const normalized = normalizeUrl(url);
+    if (this.scheduled.has(normalized)) return;
+    this.scheduled.add(normalized);
+    this.queue.push({ url, depth });
+  }
+
+  next(): FrontierEntry | undefined {
+    return this.queue.shift();
+  }
+
+  addLinks(page: ReadablePage, depth: number): void {
+    // Preserve bridge links preferentially, falling back to local HTML extraction.
+    const links = page.links ?? [];
+    if (links.length === 0 && page.rawHtml) links.push(...extractLinksFromHtml(page.rawHtml, page.url));
+    for (const link of links) {
+      try {
+        const host = new URL(link).hostname.replace(/^www\./, '');
+        if (host === this.rootHost) this.schedule(link, depth);
+      } catch {
+        // Skip malformed links.
+      }
+    }
+  }
+}
+
+function rethrowCrawlFailure(error: unknown, signal?: AbortSignal, explicitUrlSource = false): void {
+  if (signal?.aborted || error instanceof LeverPostingError) throw error;
+  if (explicitUrlSource && error instanceof Error && /Private\/reserved|Blocked hostname|Disallowed URL scheme|URL credentials/.test(error.message)) throw error;
+}
+
+async function crawlLinkedPages(seedUrls: string[], work: CrawlPageWork & { maxDepth: number }): Promise<void> {
+  const frontier = new CrawlFrontier(seedUrls);
+  for (let attempted = 0; attempted < work.maxPages; attempted++) {
+    if (work.signal?.aborted) break;
+    const entry = frontier.next();
+    if (!entry) break;
+    try {
+      const page = await work.fetchPage(entry.url);
+      work.indexPage(page);
+      if (entry.depth < work.maxDepth) frontier.addLinks(page, entry.depth + 1);
+    } catch (error) {
+      rethrowCrawlFailure(error, work.signal);
+    }
+  }
+}
+
+async function crawlFlatPages(seedUrls: string[], work: CrawlPageWork, explicitUrlSource: boolean): Promise<void> {
+  for (const url of seedUrls.slice(0, work.maxPages)) {
+    try {
+      work.indexPage(await work.fetchPage(url));
+    } catch (error) {
+      rethrowCrawlFailure(error, work.signal, explicitUrlSource);
+    }
+  }
+}
+
 export async function semanticCrawl(args: Record<string, unknown>, options: WebToolOptions = {}): Promise<BackendCallResult> {
   const query = requireString(args.query, 'query');
   const source = asRecord(args.source);
@@ -858,114 +962,23 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
   const indexedChunks: Array<{ id: string; url: string; title: string; content: string }> = [];
   let chunkCounter = 0;
 
-  // Scrapling bridge for JS-rendered/Cloudflare pages (auto-detect)
-  let bridge: ScraplingBridge | undefined;
-  try {
-    bridge = new ScraplingBridge({
-      fetcher: 'stealthy',
-      solveCloudflare: true,
-      env: options.env ?? process.env,
-      ...(followLinks ? { extractLinks: true } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.env?.PI_SEARCH_SCRAPLING_PROXY ? { proxy: options.env.PI_SEARCH_SCRAPLING_PROXY } : {}),
-      ...(options.lookup ? { lookup: options.lookup } : {}),
-      beforeRedirect: assertNotLeverPostingRedirect,
-    });
-    const health = await bridge.health();
-    if (!health.available) {
-      await bridge.close();
-      bridge = undefined;
+  const bridge = await openCrawlBridge(options, followLinks);
+  const fetchPage = (url: string) => fetchReadablePage(url, options.signal, bridge, options.lookup, runtime);
+  const indexPage = (page: ReadablePage): void => {
+    noteFallback(page);
+    noteExternal(page);
+    for (const chunk of chunkTextSmart(page.content)) {
+      const id = String(chunkCounter++);
+      bm25Index.add(id, chunk.text);
+      indexedChunks.push({ id, url: page.url, title: page.title, content: chunk.text });
     }
-  } catch {
-    if (bridge) await bridge.close();
-    bridge = undefined;
-  }
+  };
 
   try {
     if (followLinks) {
-      // Bounded BFS crawl: frontier of {url, depth}, visited+scheduled sets, same-domain-only
-      const visited = new Set<string>();
-      const scheduled = new Set<string>();
-      const rootUrl = new URL(seedUrls[0]!);
-      const rootHost = rootUrl.hostname.replace(/^www\./, '');
-      interface FrontierEntry { url: string; depth: number; }
-      const frontier: FrontierEntry[] = [];
-      for (const seed of seedUrls) {
-        const norm = normalizeUrl(seed);
-        if (!scheduled.has(norm)) {
-          scheduled.add(norm);
-          frontier.push({ url: seed, depth: 0 });
-        }
-      }
-      let pagesAttempted = 0;
-
-      while (frontier.length > 0) {
-        if (options.signal?.aborted) break;
-        if (pagesAttempted >= maxPages) break;
-        const entry = frontier.shift()!;
-        const normalized = normalizeUrl(entry.url);
-        if (visited.has(normalized)) continue;
-        if (entry.depth > maxDepth) continue;
-        visited.add(normalized);
-
-        pagesAttempted++;
-        try {
-          const page = await fetchReadablePage(entry.url, options.signal, bridge, options.lookup, runtime);
-          noteFallback(page);
-          noteExternal(page);
-
-          // Index page content
-          for (const chunk of chunkTextSmart(page.content)) {
-            const id = String(chunkCounter++);
-            bm25Index.add(id, chunk.text);
-            indexedChunks.push({ id, url: page.url, title: page.title, content: chunk.text });
-          }
-
-          // Extract links and add to frontier (if within depth)
-          if (entry.depth < maxDepth) {
-            const pageLinks: string[] = page.links ?? [];
-            // If bridge didn't return links, try extracting from raw HTML
-            if (pageLinks.length === 0 && page.rawHtml) {
-              pageLinks.push(...extractLinksFromHtml(page.rawHtml, page.url));
-            }
-            for (const link of pageLinks) {
-              try {
-                const linkHost = new URL(link).hostname.replace(/^www\./, '');
-                if (linkHost === rootHost) {
-                  const linkNorm = normalizeUrl(link);
-                  if (!visited.has(linkNorm) && !scheduled.has(linkNorm)) {
-                    scheduled.add(linkNorm);
-                    frontier.push({ url: link, depth: entry.depth + 1 });
-                  }
-                }
-              } catch {
-                // Skip malformed URLs
-              }
-            }
-          }
-        } catch (err) {
-          if (options.signal?.aborted || err instanceof LeverPostingError) throw err;
-          // Skip failed pages in BFS
-        }
-      }
+      await crawlLinkedPages(seedUrls, { maxPages, maxDepth, signal: options.signal, fetchPage, indexPage });
     } else {
-      // Original flat fetch loop (unchanged)
-      for (const url of seedUrls.slice(0, maxPages)) {
-        try {
-          const page = await fetchReadablePage(url, options.signal, bridge, options.lookup, runtime);
-          noteFallback(page);
-          noteExternal(page);
-          for (const chunk of chunkTextSmart(page.content)) {
-            const id = String(chunkCounter++);
-            bm25Index.add(id, chunk.text);
-            indexedChunks.push({ id, url: page.url, title: page.title, content: chunk.text });
-          }
-        } catch (err) {
-          // Rethrow terminal Lever admission alongside cancellation and URL-policy failures.
-          if (options.signal?.aborted || err instanceof LeverPostingError) throw err;
-          if (explicitUrlSource && err instanceof Error && /Private\/reserved|Blocked hostname|Disallowed URL scheme|URL credentials/.test(err.message)) throw err;
-        }
-      }
+      await crawlFlatPages(seedUrls, { maxPages, signal: options.signal, fetchPage, indexPage }, explicitUrlSource);
     }
   } finally {
     if (bridge) await bridge.close();

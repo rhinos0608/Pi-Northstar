@@ -37,22 +37,24 @@ async function requestLeverPosting(
   });
 }
 
+/** Status classification is independent of body admission and cancellation. */
+function rejectedStatusMessage(status: number): string {
+  return status >= 300 && status < 400
+    ? 'Lever posting redirect rejected' : 'Lever posting upstream failure';
+}
+
 async function admitLeverPostingResponse(
   response: Response,
   apiUrl: string,
   signal: AbortSignal,
 ): Promise<LeverPostingPayloadResult> {
   const observedAt = new Date().toISOString();
-  if (response.status === 404 || response.status === 410) {
-    await response.body?.cancel();
-    return { state: 'unavailable', observedAt };
+  if (response.status === 200) {
+    return { state: 'received', observedAt, payload: await decodeResponse(response, apiUrl, signal) };
   }
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new LeverPostingError(response.status >= 300 && response.status < 400
-      ? 'Lever posting redirect rejected' : 'Lever posting upstream failure');
-  }
-  return { state: 'received', observedAt, payload: await decodeResponse(response, apiUrl, signal) };
+  await response.body?.cancel();
+  if ([404, 410].includes(response.status)) return { state: 'unavailable', observedAt };
+  throw new LeverPostingError(rejectedStatusMessage(response.status));
 }
 
 /** One anonymous, bounded GET to the API URL derived from admitted posting identity. */
