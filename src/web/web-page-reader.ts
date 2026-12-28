@@ -258,6 +258,25 @@ async function fetchTestPage(url: string, fetchPageText: NonNullable<FetchPageRu
   return { url, title, content: stripHtml(html), rawHtml: html };
 }
 
+interface BridgeCandidate {
+  url: string;
+  title: string;
+  html: string;
+  links?: string[];
+}
+
+async function readBridgeCandidate(bridge: ScraplingBridge, url: string, signal?: AbortSignal, lookup?: DnsLookup): Promise<BridgeCandidate> {
+  // Python may already have followed redirects; these checks admit evidence,
+  // but do not claim to prevent requests made inside the bridge process.
+  const result = await bridge.fetch(url);
+  const finalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
+  assertNotLeverPostingRedirect(finalUrl);
+  const title = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
+  rejectExplicitLoginWall({ html: result.content, title });
+  const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
+  return { url: finalUrl, title, html: result.content, ...(links ? { links } : {}) };
+}
+
 async function admittedBridgeUrl(resultUrl: unknown, url: string, signal?: AbortSignal, lookup?: DnsLookup): Promise<string> {
   let finalUrl: string;
   try {
@@ -306,30 +325,17 @@ export async function fetchReadablePage(
   // content counts as unusable and falls through to plain fetch.
   if (bridge) {
     try {
-      const result = await bridge.fetch(url);
-      // Evidence-boundary validation (not prevention): Scrapling runs in
-      // Python and may already have followed redirects before Node sees the
-      // result. Validate the returned final URL statically and via DNS with
-      // the caller signal/resolver before it can enter evidence; fail closed.
-      // A missing bridge URL falls back to the already-validated request URL.
-      // Rejections use a fixed boundary message: the validator echoes the URL
-      // (including embedded credentials) in its error text.
-      const bridgeFinalUrl = await admittedBridgeUrl(result.url, url, signal, lookup);
-      assertNotLeverPostingRedirect(bridgeFinalUrl);
-      const bridgeTitle = result.title || cleanText((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(result.content)?.[1] ?? '').trim());
-      rejectExplicitLoginWall({ html: result.content, title: bridgeTitle });
-      if (stripHtml(result.content).trim()) {
-        const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-        return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
-      }
+      // Candidate admission (including final URL and login-wall checks) occurs
+      // before bridge content can enter the evidence path.
+      const candidate = await readBridgeCandidate(bridge, url, signal, lookup);
+      if (stripHtml(candidate.html).trim()) return finalizeNativePage(candidate);
       if (!hasToken) {
         // No Diffbot token: Analyze skipped, but gated external fetch
         // still runs when the native failure is eligible.
         const noTokenEnv = runtime?.env ?? process.env;
         const external = await tryExternalFetch(url, noTokenEnv, signal, lookup, undefined);
         if (external) return external;
-        const links = Array.isArray(result.links) && result.links.length > 0 ? result.links : undefined;
-        return finalizeNativePage({ url: bridgeFinalUrl, title: bridgeTitle, html: result.content, ...(links ? { links } : {}) });
+        return finalizeNativePage(candidate);
       }
     } catch (error) {
       // Bridge final-URL admission and explicit login walls are terminal.
