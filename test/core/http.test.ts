@@ -60,6 +60,30 @@ test('fetchText rejects initial private DNS without fetching (shared helper pref
   }
 });
 
+test('fetchText invokes optional redirect admission before target DNS or dispatch', async () => {
+  const fetched: string[] = [];
+  const admitted: string[] = [];
+  const originalFetch = globalThis.fetch;
+  (globalThis as Record<string, unknown>).fetch = async (input: unknown) => {
+    fetched.push(String(input));
+    return new Response('', { status: 302, headers: { location: 'https://target.example/page' } });
+  };
+  try {
+    await assert.rejects(() => fetchText(
+      'https://example.com/start',
+      {},
+      undefined,
+      undefined,
+      async () => [{ address: '93.184.216.34', family: 4 }],
+      (target) => { admitted.push(target); throw new Error('target rejected'); },
+    ), /target rejected/);
+    assert.deepEqual(admitted, ['https://target.example/page']);
+    assert.deepEqual(fetched, ['https://example.com/start']);
+  } finally {
+    (globalThis as Record<string, unknown>).fetch = originalFetch;
+  }
+});
+
 test('fetchText rejects redirect hop to private DNS without fetching the target', async () => {
   const fetched: string[] = [];
   const originalFetch = globalThis.fetch;

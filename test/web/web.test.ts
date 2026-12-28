@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { test } from 'node:test';
 import { callNativeTool } from '../../src/native-tools.js';
-import { fetchReadablePage, fuseWebSearchRankings, webSearch } from '../../src/web/web.js';
+import { fetchReadablePage, fuseWebSearchRankings, semanticCrawl, webSearch } from '../../src/web/web.js';
 
 function invalidRequestCode(err: unknown): string | undefined {
   return (err as { code?: string })?.code;
@@ -259,6 +259,24 @@ test('web_search success builds normalized article entities with a northstar env
 // Crawl-via-fetch removed by the Plan A clean break: followLinks/maxPages/
 // maxDepth/searchQuery discriminants reject at the fetch contract boundary
 // (see test/web/web-fetch-route-contract.test.ts). No crawler remains here.
+
+test('internal linked crawl admits one normalized same-host frontier and charges failed page attempts', async () => {
+  const root = 'https://example.org/';
+  const pages: Record<string, string> = {
+    [root]: '<html><body>engineering <a href="/first">first</a><a href="/first?utm_source=duplicate">duplicate</a><a href="/unavailable">fail</a><a href="/after-budget">later</a><a href="https://other.example/">foreign</a></body></html>',
+    'https://example.org/first': '<html><body>engineering first <a href="/">root</a><a href="/deeper">deeper</a></body></html>',
+  };
+  const visits: string[] = [];
+  await semanticCrawl({ source: { type: 'url', url: root }, query: 'engineering', followLinks: true, maxPages: 3 }, {
+    env: { ...NO_EMBEDDING, PI_SEARCH_SCRAPLING_ENABLED: '0' },
+    fetchPageText: async (url) => {
+      visits.push(url);
+      if (!pages[url]) throw new Error('fixture unavailable');
+      return pages[url];
+    },
+  });
+  assert.deepEqual(visits, [root, 'https://example.org/first', 'https://example.org/unavailable']);
+});
 
 // ── maxChars honored on both read and crawl paths ──
 

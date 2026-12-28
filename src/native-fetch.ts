@@ -17,6 +17,7 @@ import { isPdfUrl, extractWebAccessPdfText, loadUnpdfExtractor, WEB_ACCESS_PDF_M
 import { pdfSparsePageWarnings } from './web/access/web-access-pdf-diagnostics.js';
 import { describeFetchedImage, fetchRemoteImage, isImageUrl } from './web/access/web-access-image.js';
 import { selectWebAccessReaderKind } from './web/access/web-access-specialization.js';
+import { admitLeverPostingFetch, assertNotLeverPostingRedirect, LeverPostingError, parseLeverPostingUrl, readLeverPosting, type LeverPostingUrl } from './web/access/lever-posting.js';
 import { executeSocial, type ExecuteSocialOptions } from './social/social.js';
 import {
   extractSelectorsFromUrl,
@@ -940,6 +941,7 @@ export async function fetchRawUrl(url: string, options: NativeFetchOptions, maxB
       try { await response.body?.cancel(); } catch { /* discard best-effort */ }
       if (!location || hop === maxRedirects) throw new Error('fetch raw redirect failed');
       current = validateHttpUrl(new URL(location, current).href);
+      assertNotLeverPostingRedirect(current);
       await resolvePublicHostname(new URL(current).hostname, options.signal, options.lookup);
       continue;
     }
@@ -1483,10 +1485,33 @@ export async function trySocialUrlFetch(
   }
 }
 
+async function tryLeverPostingFetch(url: string, lever: LeverPostingUrl, options: NativeFetchOptions): Promise<BackendCallResult> {
+  if (resolveAuthProfileForUrl(url, parseWebAccessAuthProfiles(options.env ?? process.env))) {
+    throw new Error('Lever posting reads require anonymous access');
+  }
+  const observation = await readLeverPosting(lever, {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.lookup ? { lookup: options.lookup } : {}),
+    ...(options.rawFetchImpl ? { fetchImpl: options.rawFetchImpl } : {}),
+  });
+  const parsed = observation.state === 'observed'
+    ? parseEntity({ id: lever.id, url: lever.url, title: observation.title, snippet: JSON.stringify(observation), source: 'web' }, { source: 'web', kind: 'article' })
+    : undefined;
+  if (parsed && !parsed.ok) throw new LeverPostingError('Lever posting evidence validation failed');
+  const envelope = buildNorthstarResult({
+    request: { tool: 'fetch', channel: 'web', action: 'read' },
+    outcomes: [{ source: 'web', backend: 'lever-postings-api', entities: parsed?.ok ? [parsed.entity] : [] }],
+    pagination: { supported: false, limit: 1, hasMore: false },
+  });
+  return northstarTextResult(JSON.stringify(observation), { ...observation, backend: 'lever-postings-api' }, envelope);
+}
+
 export async function dispatchSpecializedUrl(url: string, options: NativeFetchOptions): Promise<BackendCallResult | undefined> {
   // Local video files are operator paths, not URLs: interrogate via the
   // video-local extract + tier-gated vision path before any URL handling.
   if (isLocalVideoFile(url)) return tryLocalVideoFetch(url, options);
+  const lever = parseLeverPostingUrl(url);
+  if (lever) return tryLeverPostingFetch(url, lever, options);
   // M7 precedence: a matching auth profile owns the host, so every
   // specialist yields (the image branch must never run authenticated).
   // Falls through to the authenticated reader in agenticBrowseInner.
@@ -1578,6 +1603,9 @@ async function agenticBrowseInner(args: Record<string, unknown>, options: Native
   if (typeof args.maxChars === 'number') readInput.maxChars = args.maxChars;
   const { request } = validateWebRequest(readInput);
   const maxChars = request.maxChars;
+  // Direct browse must not downgrade or silently ignore posting read options.
+  admitLeverPostingFetch(args);
+  if (parseLeverPostingUrl(url)) return (await dispatchSpecializedUrl(url, options))!;
 
   // Try Scrapling bridge if available (auto-detect)
   let bridge: ScraplingBridge | undefined;
@@ -1589,6 +1617,7 @@ async function agenticBrowseInner(args: Record<string, unknown>, options: Native
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.env?.PI_SEARCH_SCRAPLING_PROXY ? { proxy: options.env.PI_SEARCH_SCRAPLING_PROXY } : {}),
       ...(options.lookup ? { lookup: options.lookup } : {}),
+      beforeRedirect: assertNotLeverPostingRedirect,
     });
   } catch { /* use fallback */ }
 
@@ -1963,6 +1992,9 @@ async function dispatchFetchInner(args: Record<string, unknown>, options: Native
       }
     }
   }
+  // The named posting path is read-only and exact: other fetch modes and
+  // query/crawl routes must not bypass it into an HTML or /apply reader.
+  admitLeverPostingFetch(args);
   // Sitemap mode intercepts before read/crawl routing: strict boolean,
   // combos rejected inside siteMapFetch before any dispatch.
   if (args.siteMap !== undefined) {
@@ -2221,7 +2253,8 @@ async function dispatchFetchInner(args: Record<string, unknown>, options: Native
           })
           : undefined,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof LeverPostingError) throw error;
       return agenticBrowseInner(args, options);
     }
   }

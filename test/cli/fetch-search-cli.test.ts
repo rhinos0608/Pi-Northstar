@@ -55,6 +55,16 @@ test('CLI fetch and search reject malformed flags and arguments strictly', async
   assert.equal(badFetchChars.ok, false);
 });
 
+test('CLI fetch refuses unsupported explicit Lever posting max-chars before dispatch', async () => {
+  const url = 'https://jobs.lever.co/fictional-board/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const result = await runCommand(['fetch', url, '--max-chars', '20', '--json'], {});
+  assert.equal(result.ok, false);
+  const failure = JSON.parse(result.data as string) as { error: { code: string; message: string }; sideEffect: { started: boolean } };
+  assert.equal(failure.error.code, 'invalid_input');
+  assert.match(failure.error.message, /Lever posting supports only queryless readable fetch/);
+  assert.equal(failure.sideEffect.started, false);
+});
+
 test('CLI fetch: cached retrieve branch executes via --response-id', async () => {
   const responseId = cacheFetchForRetrieve({
     query: 'cli retrieve test',
