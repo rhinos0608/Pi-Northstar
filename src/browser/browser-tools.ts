@@ -364,6 +364,7 @@ class LoopbackTransition {
   private proxy: LoopbackProxy | null = null
   private adapter: AgentBrowserAdapter | null = null
   private published = false
+  private proxyPublished = false
   private retain = false
 
   constructor(
@@ -391,6 +392,11 @@ class LoopbackTransition {
     this.proxy = _routeSeams.createProxy?.(this.policy) ?? new LoopbackProxy(this.policy)
     const proxyUrl = await this.proxy.start()
     this.checkCurrent()
+    // Publish teardown ownership before executable resolution, which may remain
+    // pending after close. The policy gate keeps ordinary calls isolated.
+    _loopbackProxy = this.proxy
+    _loopbackPolicy = this.policy
+    this.proxyPublished = true
     return proxyUrl
   }
 
@@ -404,9 +410,8 @@ class LoopbackTransition {
       loopbackMode: { proxyUrl, origin: this.policy.origin },
     })
     this.adapter = adapter
-    // Publish policy, proxy and adapter together; no caller can observe a partial session.
-    _loopbackProxy = this.proxy
-    _loopbackPolicy = this.policy
+    // The policy and proxy are already published; expose the adapter only once
+    // its executable has resolved and the confined adapter exists.
     _adapter = adapter
     this.published = true
     return adapter
@@ -451,8 +456,8 @@ class LoopbackTransition {
   }
 
   private claimProxyForCleanup(): LoopbackProxy | null {
-    if (!this.proxy || (this.published && _loopbackProxy !== this.proxy)) return null
-    if (this.published) _loopbackProxy = null
+    if (!this.proxy || (this.proxyPublished && _loopbackProxy !== this.proxy)) return null
+    if (this.proxyPublished) _loopbackProxy = null
     return this.proxy
   }
 

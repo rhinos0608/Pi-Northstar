@@ -43,6 +43,31 @@ test('close invalidates a transition waiting for proxy start', async (t) => {
   assert.equal(closed, 1, 'unpublished proxy must be closed')
 })
 
+test('close during executable resolution closes the started proxy before resolver release', async (t) => {
+  await closeBrowserSession()
+  t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
+  const resolving = deferred<void>()
+  const release = deferred<string>()
+  let proxyCloses = 0
+  let dispatches = 0
+  setBrowserRouteSeamsForTest({
+    createProxy: () => fakeProxy(async () => 'http://127.0.0.1:12345', async () => { proxyCloses++ }),
+    resolveExecutable: async () => { resolving.resolve(); return release.promise },
+    createAdapter: () => ({
+      execute: async () => { dispatches++; return { content: [], details: {} } },
+      close: async () => {},
+    } as unknown as AgentBrowserAdapter),
+  })
+  const pending = browser(target, { env })
+  await resolving.promise
+  await browser({ action: 'close' }, { env })
+  assert.equal(proxyCloses, 1, 'close must synchronously capture and release the listening proxy')
+  release.resolve('/fake/agent-browser')
+  await pending
+  assert.equal(proxyCloses, 1, 'transition cleanup must not close an already-claimed proxy twice')
+  assert.equal(dispatches, 0, 'stale transition must not dispatch after close')
+})
+
 test('close after adapter publication prevents stale navigation and releases both resources', async (t) => {
   await closeBrowserSession()
   t.after(async () => { setBrowserRouteSeamsForTest(); await closeBrowserSession() })
