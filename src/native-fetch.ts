@@ -2253,7 +2253,8 @@ async function dispatchFetchInner(args: Record<string, unknown>, options: Native
           })
           : undefined,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof LeverPostingError) throw error;
       return agenticBrowseInner(args, options);
     }
   }

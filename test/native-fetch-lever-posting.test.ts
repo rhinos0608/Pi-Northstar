@@ -143,6 +143,24 @@ test('fetch.read rejects mismatched identity, redirect and invalid JSON without 
   assert.ok(visits.every((url) => url === api));
 });
 
+test('registered ranked fetch.read preserves terminal Lever redirect rejection after one HTTP visit', async () => {
+  const originalFetch = globalThis.fetch;
+  const visits: string[] = [];
+  globalThis.fetch = async (input: string | URL | Request) => {
+    visits.push(String(input));
+    return new Response('', { status: 302, headers: { location: hosted } });
+  };
+  try {
+    await assert.rejects(
+      () => callRegisteredTool('fetch', { url: 'https://example.org/page', query: 'engineering' }, { env: { PI_SEARCH_EMBEDDING_ENABLED: '0' }, lookup }),
+      (error: Error & { code?: string }) => error.code === 'invalid_input',
+    );
+    assert.deepEqual(visits, ['https://example.org/page']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('registered fetch.read handler preserves named API provenance with fictional fixture', async () => {
   const originalFetch = globalThis.fetch;
   const visits: string[] = [];

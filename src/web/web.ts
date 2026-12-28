@@ -41,7 +41,7 @@ import { chunkText as chunkTextSmart } from '../search/chunker.js';
 import { VectorIndex } from '../search/vector-index.js';
 import { acquireSearchEmbeddings, type SearchEmbeddingProvider } from '../sidecar/embedding-provider.js';
 import { ScraplingBridge } from './access/scrapling-bridge.js';
-import { assertNotLeverPostingRedirect } from './access/lever-posting.js';
+import { assertNotLeverPostingRedirect, LeverPostingError } from './access/lever-posting.js';
 import { extractLinksFromHtml } from './access/link-extraction.js';
 import { diffbotConfigured, searchDiffbot } from '../diffbot/diffbot-search.js';
 import { createAnalyzeBudget, type AnalyzeBudget } from '../diffbot/diffbot-extract.js';
@@ -944,7 +944,7 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
             }
           }
         } catch (err) {
-          if (options.signal?.aborted) throw err;
+          if (options.signal?.aborted || err instanceof LeverPostingError) throw err;
           // Skip failed pages in BFS
         }
       }
@@ -961,8 +961,8 @@ export async function semanticCrawl(args: Record<string, unknown>, options: WebT
             indexedChunks.push({ id, url: page.url, title: page.title, content: chunk.text });
           }
         } catch (err) {
-          // Rethrow on cancellation and SSRF/validation errors; ignore transient page failures.
-          if (options.signal?.aborted) throw err;
+          // Rethrow terminal Lever admission alongside cancellation and URL-policy failures.
+          if (options.signal?.aborted || err instanceof LeverPostingError) throw err;
           if (explicitUrlSource && err instanceof Error && /Private\/reserved|Blocked hostname|Disallowed URL scheme|URL credentials/.test(err.message)) throw err;
         }
       }
