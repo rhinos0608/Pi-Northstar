@@ -61,6 +61,13 @@ test('malformed Link headers reject without partial links', () => {
   );
 });
 
+test('handles long malformed quoted Link parameters without backtracking', () => {
+  const header = `</docs>; rel="service-doc"; title="${'\\!'.repeat(100)}"invalid`;
+  assert.deepEqual(discoverDeclaredWebLinks('', header, 'https://example.com/'), [
+    { url: 'https://example.com/docs', relations: ['service-doc'] },
+  ]);
+});
+
 test('bounds declarations at 20 links and rejects oversized URLs', () => {
   assert.equal(MAX_DECLARED_LINKS, 20);
   const declarations = Array.from(
