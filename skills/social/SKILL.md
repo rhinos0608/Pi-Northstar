@@ -64,3 +64,15 @@ Arctic Shift is the last public Reddit fallback for post IDs, threads, comments,
 ## Rendered Reddit navigation
 
 The Atlas OpenCLI DOM reader navigates ordinary Reddit HTML pages for search, home, Popular, all, hot, subreddit listings, user histories and post/thread detail. It validates the landed route and extracts only rendered post/comment elements; no direct JSON fetch, no security challenge bypass. Search cards may omit author/body; comment trees may be incomplete. The all route is not substituted with Home if Reddit redirects. Other live backends and Arctic Shift remain available where applicable. Install local adapters using `node scripts/install-opencli-adapters.mjs`.
+
+## Interpreting reach status
+
+The internal reach status is a passive configuration and dependency check, not
+a live action test. Its legacy `usable` total counts channels with an eligible
+full native route (`status: ok`), not successful authenticated requests.
+`eligibility` describes local eligibility; `liveVerification: not_checked`
+means no live action was attempted. Backend rows distinguish `actionDeclared`
+from `actionVerified` (false); a successful CLI probe is not a successful
+action. Missing credentials can make a particular action ineligible even when
+the channel's baseline public access is configured. Degraded archive
+candidates can depend on selectors not present in a status request.
